@@ -29,7 +29,6 @@ void open_path(const char *p);
 void apply(SDL_Surface *src, SDL_Surface *dst, const Adjust *a);
 void auto_enhance(void);
 void update_texture(void);
-void rebuild(void);
 int preview_make(SDL_Surface *src, Preview *p);   /* 0: failed, nothing changed */
 void preview_use(Preview *p);
 void preview_free(Preview *p);

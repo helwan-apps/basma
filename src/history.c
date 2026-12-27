@@ -76,6 +76,13 @@ void mark_saved(int yes) { saved = yes ? rev : -1; }
 void history_step(int fwd) {
     Stack *from = fwd ? &redo : &undo, *to = fwd ? &undo : &redo;
     if (!from->n) return;
+    /* build the preview first: if it fails, history and image stay as they are */
+    Preview p;
+    SDL_Surface *img = from->s[from->n - 1].img;
+    if (img && !preview_make(img, &p)) {
+        error("History", "Not enough memory. The image was not changed.");
+        return;
+    }
     State st = from->s[--from->n];   /* popped first, so trimming cannot free it */
     from->bytes -= size_of(st.img);
     /* if the current image cannot be kept, still step, but say so */
@@ -89,7 +96,7 @@ void history_step(int fwd) {
     if (st.img) {
         SDL_FreeSurface(orig);
         orig = st.img;
-        rebuild();
+        preview_use(&p);
     } else update_texture();
 }
 

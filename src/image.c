@@ -46,14 +46,6 @@ void preview_use(Preview *p) {
     update_texture();
 }
 
-/* for undo and redo, where orig has already changed */
-void rebuild(void) {
-    Preview p = {0};
-    int ok = orig && preview_make(orig, &p);
-    preview_use(&p);   /* on failure: empty view rather than stale pixels */
-    if (orig && !ok) error("Preview failed", "Not enough memory to show the image. It can still be saved.");
-}
-
 /* op: 0 = right, 1 = left, 2 = mirror, 3 = flip vertical. Frees s on success. */
 SDL_Surface *rotated(SDL_Surface *s, int op) {
     int w = s->w, h = s->h;

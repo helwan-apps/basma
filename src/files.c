@@ -27,7 +27,9 @@ void add_dir(const char *dir) {
     while ((e = readdir(d)))
         if (is_image(e->d_name)) {
             int len = snprintf(path, sizeof path, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", e->d_name);
-            if (len > 0 && len < (int)sizeof path) add_file(path);
+            /* skip folders, pipes and the like that carry an image extension */
+            struct stat st;
+            if (len > 0 && len < (int)sizeof path && !stat(path, &st) && S_ISREG(st.st_mode)) add_file(path);
         }
     closedir(d);
     if (nfiles > start) qsort(files + start, nfiles - start, sizeof *files, cmp);

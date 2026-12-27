@@ -120,8 +120,14 @@ void batch(void) {
              nfiles, memcmp(&adj, &none, sizeof adj) ? "yes" : "no", orient ? "yes" : "no", names[ratio], size);
     if (!confirm("Start batch?", msg, "Start")) return;
     job.list = calloc(nfiles, sizeof *job.list);
-    if (!job.list) return;
-    for (int i = 0; i < nfiles; i++) job.list[i] = SDL_strdup(files[i]);
+    if (!job.list) { error("Batch", "Not enough memory. Nothing was processed."); return; }
+    for (int i = 0; i < nfiles; i++)
+        if (!(job.list[i] = SDL_strdup(files[i]))) {
+            while (i--) SDL_free(job.list[i]);
+            free(job.list);
+            error("Batch", "Not enough memory. Nothing was processed.");
+            return;
+        }
     job.n = nfiles;
     job.ratio = ratio;
     job.adj = adj;

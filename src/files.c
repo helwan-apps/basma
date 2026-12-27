@@ -15,7 +15,8 @@ void add_file(const char *p) {
     char **t = realloc(files, (nfiles + 1) * sizeof *files);
     if (!t) exit(1);
     files = t;
-    files[nfiles++] = SDL_strdup(p);
+    if (!(files[nfiles] = SDL_strdup(p))) exit(1);   /* as above: never list a NULL name */
+    nfiles++;
 }
 
 /* img2 before img10: digit runs compare by value, letters ignore case */

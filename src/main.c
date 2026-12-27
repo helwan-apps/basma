@@ -20,15 +20,19 @@ static void open_dialog(void) {
 }
 
 static void color(int *v, int step, int lo, int hi, int repeat) {
-    static int allowed;
-    if (!repeat) allowed = history_push_adj();
-    if (!allowed) return;
+    static int mine, *owner;   /* the undo step and value that key repeats belong to */
+    /* a load, save or undo while the key is held needs a new undo step */
+    if (!repeat || v != owner || !dirty() || mine != history_rev()) {
+        if (!history_push_adj()) { owner = NULL; return; }
+        mine = history_rev();
+        owner = v;
+    }
     *v = clampi(*v + step, lo, hi);
     update_texture();
 }
 
 static void act(int key, SDL_Keymod mod, int repeat) {
-    int shift = mod & KMOD_SHIFT, step = shift ? -5 : 5;
+    int shift = mod & KMOD_SHIFT, delta = shift ? -5 : 5;
     if (mod & KMOD_CTRL) {
         if (key == SDL_SCANCODE_C) clip_copy();
         else if (key == SDL_SCANCODE_V) clip_paste();
@@ -51,10 +55,10 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_N: thumbs = !thumbs; break;
     case SDL_SCANCODE_LEFTBRACKET: slide_secs = clampi(slide_secs - 1, 1, 60); break;
     case SDL_SCANCODE_RIGHTBRACKET: slide_secs = clampi(slide_secs + 1, 1, 60); break;
-    case SDL_SCANCODE_B: color(&adj.bright, step, -100, 100, repeat); break;
-    case SDL_SCANCODE_C: color(&adj.contrast, step, -90, 200, repeat); break;
-    case SDL_SCANCODE_S: color(&adj.sat, step, -100, 200, repeat); break;
-    case SDL_SCANCODE_G: color(&adj.gamma, step, -80, 200, repeat); break;
+    case SDL_SCANCODE_B: color(&adj.bright, delta, -100, 100, repeat); break;
+    case SDL_SCANCODE_C: color(&adj.contrast, delta, -90, 200, repeat); break;
+    case SDL_SCANCODE_S: color(&adj.sat, delta, -100, 200, repeat); break;
+    case SDL_SCANCODE_G: color(&adj.gamma, delta, -80, 200, repeat); break;
     case SDL_SCANCODE_M: if (history_push_adj()) { adj.mono = !adj.mono; update_texture(); } break;
     case SDL_SCANCODE_I: if (history_push_adj()) { adj.invert = !adj.invert; update_texture(); } break;
     case SDL_SCANCODE_P: if (history_push_adj()) { adj.sepia = !adj.sepia; update_texture(); } break;
@@ -119,6 +123,7 @@ int main(int argc, char **argv) {
         }
         do {
         if (e.type == SDL_QUIT) running = !leave_ok();
+        else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { compare = 0; update_texture(); }
         else if (mouse(&e)) continue;
         else if (e.type == SDL_DROPFILE) { if (leave_ok()) open_checked(e.drop.file, 0); SDL_free(e.drop.file); }
         else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
@@ -137,6 +142,7 @@ int main(int argc, char **argv) {
         } while (running && SDL_PollEvent(&e));   /* drain, then redraw once */
     }
     settings(1);
+    thumbs_stop();
     SDL_Quit();
     return 0;
 }

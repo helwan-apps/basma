@@ -13,22 +13,45 @@ void flush_texture(void) {
     else { apply(prev, work, &adj); SDL_UpdateTexture(tex, NULL, work->pixels, work->pitch); }
 }
 
-/* rebuild preview and texture after load / rotate / flip */
-void rebuild(void) {
+void preview_free(Preview *p) {
+    SDL_DestroyTexture(p->tex);
+    SDL_FreeSurface(p->prev);
+    SDL_FreeSurface(p->work);
+    *p = (Preview){0};
+}
+
+/* build everything first, so a failure leaves the shown image as it is */
+int preview_make(SDL_Surface *src, Preview *p) {
+    *p = (Preview){0};
+    float k = fminf(1.0f, (float)maxtex / SDL_max(src->w, src->h));
+    int w = SDL_max(1, (int)(src->w * k)), h = SDL_max(1, (int)(src->h * k));
+    p->prev = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+    p->work = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+    p->tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    SDL_SetSurfaceBlendMode(src, SDL_BLENDMODE_NONE);
+    if (!p->prev || !p->work || !p->tex || SDL_BlitScaled(src, NULL, p->prev, NULL)) {
+        preview_free(p);
+        return 0;
+    }
+    SDL_SetTextureBlendMode(p->tex, SDL_BLENDMODE_BLEND);
+    return 1;
+}
+
+void preview_use(Preview *p) {
     cropping = 0;   /* a selection belongs to the previous pixels */
-    SDL_DestroyTexture(tex); tex = NULL;
-    SDL_FreeSurface(prev); SDL_FreeSurface(work); prev = work = NULL;
-    if (!orig) return;
-    float k = fminf(1.0f, (float)maxtex / SDL_max(orig->w, orig->h));
-    int w = SDL_max(1, (int)(orig->w * k)), h = SDL_max(1, (int)(orig->h * k));
-    prev = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
-    work = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (!prev || !work) return;
-    SDL_SetSurfaceBlendMode(orig, SDL_BLENDMODE_NONE);
-    SDL_BlitScaled(orig, NULL, prev, NULL);
-    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
-    if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_DestroyTexture(tex);
+    SDL_FreeSurface(prev);
+    SDL_FreeSurface(work);
+    tex = p->tex; prev = p->prev; work = p->work;
     update_texture();
+}
+
+/* for undo and redo, where orig has already changed */
+void rebuild(void) {
+    Preview p = {0};
+    int ok = orig && preview_make(orig, &p);
+    preview_use(&p);   /* on failure: empty view rather than stale pixels */
+    if (orig && !ok) error("Preview failed", "Not enough memory to show the image. It can still be saved.");
 }
 
 /* op: 0 = right, 1 = left, 2 = mirror, 3 = flip vertical. Frees s on success. */
@@ -58,7 +81,10 @@ SDL_Surface *oriented(SDL_Surface *s, const char *path) {
     ExifData *d = exif_data_new_from_file(path);
     if (!d) return s;
     ExifEntry *e = exif_content_get_entry(d->ifd[EXIF_IFD_0], EXIF_TAG_ORIENTATION);
-    int o = e ? exif_get_short(e->data, exif_data_get_byte_order(d)) : 1;
+    int o = 1;
+    /* a damaged file can declare any type and size: read only a real SHORT */
+    if (e && e->data && e->size >= 2 && e->format == EXIF_FORMAT_SHORT && e->components >= 1)
+        o = exif_get_short(e->data, exif_data_get_byte_order(d));
     exif_data_unref(d);
     if (o == 2 || o == 5 || o == 7) s = take(s, rotated(s, 2));
     if (o == 3) { s = take(s, rotated(s, 0)); s = take(s, rotated(s, 0)); }
@@ -81,15 +107,17 @@ int load(int i) {
     SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
     SDL_FreeSurface(l);
     if (!s) return 0;   /* nothing has been released yet */
+    s = oriented(s, files[i]);
+    Preview p;
+    if (!preview_make(s, &p)) { SDL_FreeSurface(s); return 0; }
     cur = i;
     SDL_FreeSurface(orig);
-    orig = oriented(s, files[cur]);
+    orig = s;
     history_clear();
     gen++;
     adj = (Adjust){0};
-    cropping = 0;
     fit = 1; panx = pany = 0;
-    rebuild();
+    preview_use(&p);
     return 1;
 }
 

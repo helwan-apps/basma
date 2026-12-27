@@ -56,15 +56,21 @@ int history_push(void) { return change(1); }
 int history_push_adj(void) { return change(0); }
 
 void commit(SDL_Surface *n) {
-    if (!n) { error("Edit failed", "Not enough memory. The image was not changed."); return; }
-    if (!history_push()) { SDL_FreeSurface(n); return; }
+    Preview p;
+    if (!n || !preview_make(n, &p)) {
+        SDL_FreeSurface(n);
+        error("Edit failed", "Not enough memory. The image was not changed.");
+        return;
+    }
+    if (!history_push()) { preview_free(&p); SDL_FreeSurface(n); return; }
     SDL_FreeSurface(orig);
     orig = n;
-    rebuild();
+    preview_use(&p);
 }
 
 void history_clear(void) { clear(&undo); clear(&redo); rev = saved = last = 0; }
 int dirty(void) { return orig && rev != saved; }
+int history_rev(void) { return rev; }
 void mark_saved(int yes) { saved = yes ? rev : -1; }
 
 void history_step(int fwd) {

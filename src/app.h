@@ -14,6 +14,7 @@
 #define BAR 36
 #define STRIP 76
 typedef struct { int bright, contrast, sat, gamma, mono, invert, sepia; } Adjust;
+typedef struct { SDL_Surface *prev, *work; SDL_Texture *tex; } Preview;
 extern char **files;
 extern int nfiles, cur, fit, compare, maxtex;
 extern SDL_Window *win;
@@ -29,6 +30,10 @@ void apply(SDL_Surface *src, SDL_Surface *dst, const Adjust *a);
 void auto_enhance(void);
 void update_texture(void);
 void rebuild(void);
+int preview_make(SDL_Surface *src, Preview *p);   /* 0: failed, nothing changed */
+void preview_use(Preview *p);
+void preview_free(Preview *p);
+int history_rev(void);
 void transform(int op);
 int load(int i);   /* 0: failed, current image untouched */
 void step(int d);
@@ -68,6 +73,7 @@ void crop_apply(void);
 void resize_dialog(void);
 void batch(void);
 void overlays(void);
+void thumbs_stop(void);
 int mouse(const SDL_Event *e);
 void settings(int save);
 #endif

@@ -1,12 +1,16 @@
+#include <unistd.h>
 #include "app.h"
 
 int ask(const char *cmd, char *out, int size) {
     FILE *p = popen(cmd, "r");
     if (!p) return 0;
-    if (!fgets(out, size, p)) out[0] = 0;
+    /* read everything: a path may contain newlines, only the last one is zenity's */
+    size_t n = fread(out, 1, size - 1, p);
+    out[n] = 0;
+    int cut = fgetc(p) != EOF;
     int rc = pclose(p);
-    if (!strchr(out, '\n')) return 0;   /* too long: never use a cut path */
-    out[strcspn(out, "\n")] = 0;
+    if (cut || !n || out[n - 1] != '\n') return 0;   /* too long: never use a cut path */
+    out[n - 1] = 0;
     return !rc && *out;
 }
 
@@ -104,9 +108,9 @@ void batch(void) {
         int n = 0, r;
         if (strlen(dir) + len + 16 >= sizeof out) { failed++; SDL_FreeSurface(s); continue; }
         do {
-            if (n++) snprintf(out, sizeof out, "%s/%.*s_%d.%s", dir, len, name, n, jpg ? "jpg" : "png");
+            if (n) snprintf(out, sizeof out, "%s/%.*s_%d.%s", dir, len, name, n, jpg ? "jpg" : "png");
             else snprintf(out, sizeof out, "%s/%.*s.%s", dir, len, name, jpg ? "jpg" : "png");
-        } while ((r = write_new(s, out, jpg)) < 0 && n < 10000);
+        } while ((r = write_new(s, out, jpg)) < 0 && ++n < 10000);
         if (r == 1) done++;
         else failed++;
         SDL_FreeSurface(s);
@@ -122,14 +126,33 @@ void settings(int save) {
     snprintf(path, sizeof path, "%s/.config", home);
     if (save) mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/.config/basma.conf", home);
-    FILE *f = fopen(path, save ? "w" : "r");
-    if (!f) return;
     int full = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
-    if (save) fprintf(f, "%d %d %d %d\n", full, slide_secs, thumbs, quality);
-    else if (fscanf(f, "%d %d %d %d", &full, &slide_secs, &thumbs, &quality) == 4) {
+    if (save) {
+        /* write a copy, then swap it in: the old settings survive a crash */
+        char *real = realpath(path, NULL);   /* keep a symlinked config a symlink */
+        const char *to = real ? real : path;
+        char tmp[4200];
+        struct stat st;
+        int len = snprintf(tmp, sizeof tmp, "%s.XXXXXX", to);
+        int fd = len > 0 && len < (int)sizeof tmp ? mkstemp(tmp) : -1;
+        FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
+        if (f) {
+            fchmod(fd, stat(to, &st) ? 0644 : st.st_mode & 0777);
+            int ok = fprintf(f, "%d %d %d %d\n", full, slide_secs, thumbs, quality) > 0;
+            if (fflush(f) || fsync(fd)) ok = 0;
+            if (fclose(f)) ok = 0;
+            if (!ok || rename(tmp, to)) unlink(tmp);
+        } else if (fd >= 0) { close(fd); unlink(tmp); }
+        free(real);
+    } else {
+        FILE *f = fopen(path, "r");
+        if (!f) return;
+        /* clamp even after a partial read: fscanf keeps the values it got */
+        int got = fscanf(f, "%d %d %d %d", &full, &slide_secs, &thumbs, &quality);
         slide_secs = clampi(slide_secs, 1, 60);
         quality = clampi(quality, 1, 100);
-        if (full) SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        thumbs = !!thumbs;
+        if (got == 4 && full) SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        fclose(f);
     }
-    fclose(f);
 }

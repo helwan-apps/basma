@@ -19,10 +19,8 @@ static int write_fd(SDL_Surface *s, int fd, int jpg) {
     return ok;
 }
 
-/* writes a hidden temp file, then gives it the final name without replacing */
-int write_new(SDL_Surface *s, const char *path, int jpg) {
-    struct stat st;
-    if (!lstat(path, &st)) return -1;
+/* fallback: a hidden temp file, which a crash can leave behind */
+static int write_named(SDL_Surface *s, const char *path, int jpg) {
     char tmp[8400];
     const char *slash = strrchr(path, '/');
     int len = snprintf(tmp, sizeof tmp, "%.*s.basma-XXXXXX", slash ? (int)(slash - path + 1) : 0, path);
@@ -39,6 +37,29 @@ int write_new(SDL_Surface *s, const char *path, int jpg) {
     }
     unlink(tmp);
     return r;
+}
+
+/* writes a file that has no name until it is complete, so a crash leaves nothing;
+   never replaces an existing file */
+int write_new(SDL_Surface *s, const char *path, int jpg) {
+    struct stat st;
+    if (!lstat(path, &st)) return -1;
+    char dir[8400], proc[40];
+    const char *slash = strrchr(path, '/');
+    int len = snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - path + 1) : 1, slash ? path : ".");
+    if (len < 0 || len >= (int)sizeof dir) return 0;
+    int fd = open(dir, O_TMPFILE | O_WRONLY, 0666);
+    if (fd < 0) return write_named(s, path, jpg);   /* not supported here */
+    int keep = dup(fd);   /* write_fd closes its descriptor */
+    if (keep < 0) { close(fd); return 0; }
+    int r = write_fd(s, fd, jpg), err = 0;
+    if (r) {
+        snprintf(proc, sizeof proc, "/proc/self/fd/%d", keep);
+        if (linkat(AT_FDCWD, proc, AT_FDCWD, path, AT_SYMLINK_FOLLOW)) err = errno;
+    }
+    close(keep);
+    if (err == EEXIST) return -1;
+    return err ? write_named(s, path, jpg) : r;   /* no /proc or no hard links */
 }
 
 static SDL_Surface *rendered(void) {

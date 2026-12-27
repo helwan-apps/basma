@@ -1,9 +1,9 @@
 /* thumbnails, sliders, EXIF info and crop selection */
 #include "app.h"
-#define CACHE 64
+#define CACHE 128   /* more than fits across an 8K-wide strip */
 #define PW 260
-static struct { char *path; SDL_Texture *t; int w, h; struct timespec mtime; off_t size; } cache[CACHE];
-static int next, drag = -1, selecting;
+static struct { char *path; SDL_Texture *t; int w, h, fails; Uint32 retry_at; struct timespec mtime; off_t size; } cache[CACHE];
+static int next, drag = -1, drag_rev, selecting;
 static float ax, ay;
 static SDL_Rect sel;
 
@@ -24,37 +24,92 @@ static void fill(int x, int y, int w, int h, int r, int g, int b, int a) {
     SDL_RenderFillRect(ren, &q);
 }
 
-static int thumb(const char *path) {
-    struct stat st = {0};
-    stat(path, &st);
-    int i = 0;
-    while (i < CACHE && !(cache[i].path && !strcmp(cache[i].path, path))) i++;
-    if (i < CACHE && cache[i].size == st.st_size && cache[i].mtime.tv_sec == st.st_mtim.tv_sec &&
-        cache[i].mtime.tv_nsec == st.st_mtim.tv_nsec) return i;
-    if (i == CACHE) { i = next; next = (next + 1) % CACHE; }
-    SDL_free(cache[i].path);
-    SDL_DestroyTexture(cache[i].t);
-    cache[i].path = SDL_strdup(path);
-    cache[i].t = NULL;
-    cache[i].w = cache[i].h = 0;
-    cache[i].mtime = st.st_mtim;
-    cache[i].size = st.st_size;
-    /* prefer the small preview inside the EXIF data; skip very large files without one */
+/* one background decode at a time; the worker touches surfaces only, never the renderer */
+static struct { SDL_Thread *thread; SDL_atomic_t done; char *path; SDL_Surface *s; struct timespec mtime; off_t size; } job;
+
+static int decode(void *unused) {
+    (void)unused;
+    /* prefer the small preview inside the EXIF data */
     SDL_Surface *l = NULL;
-    ExifData *d = exif_data_new_from_file(path);
+    ExifData *d = exif_data_new_from_file(job.path);
     if (d && d->data && d->size) l = IMG_Load_RW(SDL_RWFromMem(d->data, d->size), 1);
     if (d) exif_data_unref(d);
-    if (!l && st.st_size <= 8 << 20) l = IMG_Load(path);
+    if (!l) l = IMG_Load(job.path);
     SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
     SDL_FreeSurface(l);
     if (s) {
         float k = fminf((STRIP - 8.0f) / s->w, (STRIP - 8.0f) / s->h);
-        s = take(s, scaled(s, SDL_max(1, (int)(s->w * k)), SDL_max(1, (int)(s->h * k))));
-        s = oriented(s, path);
-        cache[i].t = SDL_CreateTextureFromSurface(ren, s);
-        cache[i].w = s->w;
-        cache[i].h = s->h;
-        SDL_FreeSurface(s);
+        SDL_Surface *small = scaled(s, SDL_max(1, (int)(s->w * k)), SDL_max(1, (int)(s->h * k)));
+        SDL_FreeSurface(s);   /* never hand the full image on as a thumbnail */
+        s = small ? oriented(small, job.path) : NULL;
+    }
+    job.s = s;
+    SDL_AtomicSet(&job.done, 1);
+    SDL_PushEvent(&(SDL_Event){.type = SDL_USEREVENT});   /* redraw */
+    return 0;
+}
+
+static int find(const char *path) {
+    int i = 0;
+    while (i < CACHE && !(cache[i].path && !strcmp(cache[i].path, path))) i++;
+    return i;
+}
+
+/* try again later, waiting longer each time: 1 s up to about a minute */
+static void failed(int i) {
+    cache[i].retry_at = SDL_GetTicks() + (1000u << SDL_min(cache[i].fails, 6));
+    cache[i].fails++;
+}
+
+/* moves a finished decode into the cache */
+static void collect(void) {
+    if (!job.thread || !SDL_AtomicGet(&job.done)) return;
+    SDL_WaitThread(job.thread, NULL);
+    job.thread = NULL;
+    int i = find(job.path);   /* the entry may have been reused meanwhile */
+    /* drop a result made for an older version of the file */
+    if (i < CACHE && cache[i].size == job.size && cache[i].mtime.tv_sec == job.mtime.tv_sec &&
+        cache[i].mtime.tv_nsec == job.mtime.tv_nsec) {
+        cache[i].t = job.s ? SDL_CreateTextureFromSurface(ren, job.s) : NULL;
+        if (cache[i].t) { cache[i].w = job.s->w; cache[i].h = job.s->h; }
+        else failed(i);
+    }
+    SDL_FreeSurface(job.s);
+    SDL_free(job.path);
+}
+
+void thumbs_stop(void) {
+    if (!job.thread) return;
+    SDL_WaitThread(job.thread, NULL);
+    job.thread = NULL;
+    SDL_FreeSurface(job.s);
+    SDL_free(job.path);
+}
+
+/* returns the cache slot at once; the picture arrives in a later frame */
+static int thumb(const char *path) {
+    struct stat st = {0};
+    stat(path, &st);
+    int i = find(path);
+    if (i == CACHE || cache[i].size != st.st_size || cache[i].mtime.tv_sec != st.st_mtim.tv_sec ||
+        cache[i].mtime.tv_nsec != st.st_mtim.tv_nsec) {
+        if (i == CACHE) { i = next; next = (next + 1) % CACHE; }
+        SDL_free(cache[i].path);
+        SDL_DestroyTexture(cache[i].t);
+        cache[i].path = SDL_strdup(path);
+        cache[i].t = NULL;
+        cache[i].w = cache[i].h = cache[i].fails = 0;
+        cache[i].mtime = st.st_mtim;
+        cache[i].size = st.st_size;
+    }
+    /* a failure may be temporary (memory), so it is never final */
+    if (!cache[i].t && (!cache[i].fails || SDL_TICKS_PASSED(SDL_GetTicks(), cache[i].retry_at)) && !job.thread && (job.path = SDL_strdup(path))) {
+        job.s = NULL;
+        job.mtime = st.st_mtim;
+        job.size = st.st_size;
+        SDL_AtomicSet(&job.done, 0);
+        job.thread = SDL_CreateThread(decode, "thumb", NULL);
+        if (!job.thread) { SDL_free(job.path); failed(i); }
     }
     return i;
 }
@@ -131,10 +186,11 @@ void overlays(void) {
     if (thumbs_on()) {
         int top = H - BAR - STRIP, first = first_thumb(W);
         fill(0, top, W, STRIP, 16, 16, 20, 255);
+        collect();
         for (int i = first, x = 0; i < nfiles && x < W; i++, x += STRIP) {
             int c = thumb(files[i]);
-            SDL_Rect r = {x + (STRIP - cache[c].w) / 2, top + (STRIP - cache[c].h) / 2, cache[c].w, cache[c].h};
             if (i == cur) fill(x, top, STRIP, STRIP, 43, 95, 217, 255);
+            SDL_Rect r = {x + (STRIP - cache[c].w) / 2, top + (STRIP - cache[c].h) / 2, cache[c].w, cache[c].h};
             if (cache[c].t) SDL_RenderCopy(ren, cache[c].t, NULL, &r);
             else fill(x + 8, top + 8, STRIP - 16, STRIP - 16, 90, 90, 100, 255);
         }
@@ -175,6 +231,8 @@ int mouse(const SDL_Event *e) {
     SDL_GetRendererOutputSize(ren, &W, &H);
     if (e->type == SDL_MOUSEBUTTONUP && (drag >= 0 || selecting)) { drag = -1; selecting = 0; return 1; }
     if (e->type == SDL_MOUSEMOTION) {
+        /* a load, save or undo ended the undo step this drag belongs to */
+        if (drag >= 0 && (!dirty() || drag_rev != history_rev())) drag = -1;
         if (drag >= 0) { slide_to(e->motion.x, W); return 1; }
         if (selecting && orig) { select_to(e->motion.x, e->motion.y); return 1; }
         return 0;
@@ -192,7 +250,7 @@ int mouse(const SDL_Event *e) {
         int i = clampi((y - 10) / 45, 0, 3);
         if (!history_push_adj()) return 1;
         if (x >= W - 34) { *values[i] = 0; update_texture(); }
-        else { drag = i; slide_to(x, W); }
+        else { drag = i; drag_rev = history_rev(); slide_to(x, W); }
         return 1;
     }
     if (cropping && orig) {

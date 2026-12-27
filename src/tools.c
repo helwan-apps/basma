@@ -6,6 +6,7 @@
 
 /* waits for the dialog while the window keeps repainting */
 int ask(const char *cmd, char *out, int size) {
+    if (quick) { quick = 0; update_texture(); }   /* the key release goes to the dialog */
     FILE *p = popen(cmd, "r");
     if (!p) return 0;
     struct pollfd pf = {fileno(p), POLLIN, 0};

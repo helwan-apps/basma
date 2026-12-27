@@ -1,4 +1,6 @@
 /* batch processing on its own thread, so the window stays usable */
+#include <errno.h>
+#include <unistd.h>
 #include "app.h"
 
 static const float ratios[] = {0, 1, 16.0f / 9, 4.0f / 3};
@@ -8,7 +10,25 @@ static struct {
     char **list, dir[4096];
     int n, w, h, ratio, orient, done, failed, skipped;
     Adjust adj;
+    char pasted[4096];
+    int dir_error;   /* errno that stopped the batch, 0 if none */
 } job;
+
+/* 0 if a new file can be written in dir, else the reason */
+static int dir_problem(const char *dir) {
+    char tmp[4200], block[65536] = {0};
+    snprintf(tmp, sizeof tmp, "%s/.basma-XXXXXX", dir);
+    int fd = mkstemp(tmp);
+    if (fd < 0) return errno;
+    int err = 0;
+    ssize_t n = write(fd, block, sizeof block);
+    if (n < 0) err = errno;
+    else if (n != (ssize_t)sizeof block) err = ENOSPC;
+    else if (fsync(fd)) err = errno;
+    close(fd);
+    unlink(tmp);
+    return err;
+}
 
 static int is_animation(const char *path) {
     if (!has_ext(path, ".gif") && !has_ext(path, ".webp")) return 0;
@@ -18,6 +38,7 @@ static int is_animation(const char *path) {
     return yes;
 }
 
+/* 1 saved, 0 this image failed, -1 writing failed */
 static int one(const char *path) {
     char out[8300];
     SDL_Surface *l = IMG_Load(path);
@@ -53,6 +74,7 @@ static int one(const char *path) {
     apply(s, s, &job.adj);
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
+    if (!strcmp(path, job.pasted)) name = "pasted";
     const char *dot = strrchr(name, '.');
     int len = dot ? (int)(dot - name) : (int)strlen(name);
     int jpg = has_ext(path, ".jpg") || has_ext(path, ".jpeg");
@@ -63,7 +85,7 @@ static int one(const char *path) {
             else snprintf(out, sizeof out, "%s/%.*s.%s", job.dir, len, name, jpg ? "jpg" : "png");
         } while ((r = write_new(s, out, jpg, path)) < 0 && ++n < 10000);
     SDL_FreeSurface(s);
-    return r == 1;
+    return r == 1 ? 1 : -1;
 }
 
 static int work_all(void *unused) {
@@ -71,8 +93,13 @@ static int work_all(void *unused) {
     for (int i = 0; i < job.n && !SDL_AtomicGet(&job.cancel); i++) {
         SDL_AtomicSet(&job.at, i);
         if (is_animation(job.list[i])) job.skipped++;   /* a still copy would lose the animation */
-        else if (one(job.list[i])) job.done++;
-        else job.failed++;
+        else {
+            int r = one(job.list[i]);
+            if (r == 1) { job.done++; continue; }
+            job.failed++;
+            /* a bad folder would fail every image after this one too */
+            if (r < 0 && (job.dir_error = dir_problem(job.dir))) break;
+        }
     }
     SDL_AtomicSet(&job.finished, 1);
     return 0;
@@ -94,9 +121,10 @@ void batch_poll(void) {
     if (!job.thread || !SDL_AtomicGet(&job.finished)) return;
     int stopped = SDL_AtomicGet(&job.cancel);
     batch_stop();
-    char msg[160];
-    snprintf(msg, sizeof msg, "%sSaved: %d\nFailed: %d\nAnimated images skipped: %d",
-             stopped ? "Cancelled.\n" : "", job.done, job.failed, job.skipped);
+    char msg[320], why[160] = "";
+    if (job.dir_error) snprintf(why, sizeof why, "Stopped, cannot write to the folder: %s\n", strerror(job.dir_error));
+    snprintf(msg, sizeof msg, "%s%sSaved: %d\nFailed: %d\nAnimated images skipped: %d",
+             stopped ? "Cancelled.\n" : "", why, job.done, job.failed, job.skipped);
     rescan();
     draw();   /* take the progress bar off before the summary */
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Batch", msg, win);
@@ -108,6 +136,13 @@ void batch(void) {
     rescan();
     if (!nfiles) return;
     if (!ask("zenity --file-selection --directory --title='Batch output folder'", job.dir, sizeof job.dir)) return;
+    int problem = dir_problem(job.dir);
+    if (problem) {
+        char why[200];
+        snprintf(why, sizeof why, "Cannot write to that folder: %s", strerror(problem));
+        error("Batch", why);
+        return;
+    }
     if (!ask_size(&job.w, &job.h)) return;
     static const char *names[] = {"none", "1:1", "16:9", "4:3"};
     Adjust none = {0};
@@ -132,7 +167,8 @@ void batch(void) {
     job.ratio = ratio;
     job.adj = adj;
     job.orient = orient;
-    job.done = job.failed = job.skipped = 0;
+    job.done = job.failed = job.skipped = job.dir_error = 0;
+    memcpy(job.pasted, pasted, sizeof job.pasted);
     SDL_AtomicSet(&job.at, 0);
     SDL_AtomicSet(&job.cancel, 0);
     SDL_AtomicSet(&job.finished, 0);

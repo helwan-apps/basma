@@ -22,9 +22,38 @@ int has_ext(const char *path, const char *ext) {
     return d && !strcasecmp(d, ext);
 }
 
+/* libexif reads JPEG only: PNG keeps the same data in an eXIf chunk */
+static ExifData *load_exif(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    unsigned char h[8];
+    if (fread(h, 1, 8, f) != 8 || memcmp(h, "\x89PNG\r\n\x1a\n", 8)) {
+        fclose(f);
+        return exif_data_new_from_file(path);
+    }
+    ExifData *d = NULL;
+    while (fread(h, 1, 8, f) == 8) {
+        Uint32 n = (Uint32)h[0] << 24 | (Uint32)h[1] << 16 | (Uint32)h[2] << 8 | h[3];
+        if (n > 0x7FFFFFFFu || !memcmp(h + 4, "IEND", 4)) break;
+        if (!memcmp(h + 4, "eXIf", 4)) {
+            unsigned char *b = n && n <= 1u << 20 ? malloc(n + 6) : NULL;
+            if (b && fread(b + 6, 1, n, f) == n) {
+                memcpy(b, "Exif\0\0", 6);
+                d = exif_data_new();
+                if (d) exif_data_load_data(d, b, n + 6);
+            }
+            free(b);
+            break;
+        }
+        if (fseek(f, (long)n + 4, SEEK_CUR)) break;
+    }
+    fclose(f);
+    return d;
+}
+
 /* the camera data of meta, made to match the new pixels; NULL if it has none */
 static unsigned char *exif_block(const char *meta, int w, int h, unsigned *len) {
-    ExifData *d = meta ? exif_data_new_from_file(meta) : NULL;
+    ExifData *d = meta ? load_exif(meta) : NULL;
     if (!d) return NULL;
     unsigned char *out = NULL;
     *len = 0;
@@ -264,6 +293,7 @@ void clip_copy(void) {
 /* the pasted picture joins the list after the current one: the folder stays */
 void clip_paste(void) {
     static int registered;
+    if (batch_running()) { error("Paste", "Wait for the batch to finish, or cancel it with Esc"); return; }
     char path[4096];
     int fd = temp_file(path, sizeof path);
     if (fd < 0) { error("Paste failed", "Cannot create a temporary file"); return; }

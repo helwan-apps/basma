@@ -36,6 +36,11 @@ static void color(int *v, int step, int lo, int hi, int repeat) {
     update_texture();
 }
 
+static int quit_ok(void) {
+    if (batch_running() && !confirm("Batch still running", "Quit and stop the batch?", "Quit")) return 0;
+    return leave_ok();
+}
+
 /* Esc leaves one mode at a time, and quits only when none is open */
 static void escape(void) {
     int full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -45,7 +50,7 @@ static void escape(void) {
     else if (slide) slide = 0;
     else if (full) SDL_SetWindowFullscreen(win, 0);
     else if (sliders || info) sliders = info = 0;
-    else running = !leave_ok();
+    else running = !quit_ok();
 }
 
 /* keys that keep acting while held; toggles and dialogs act once per press */
@@ -126,7 +131,7 @@ static void act(int key, SDL_Keymod mod, int repeat) {
         SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
         break;
     case SDL_SCANCODE_F1: help = 1; break;
-    case SDL_SCANCODE_Q: running = !leave_ok(); break;
+    case SDL_SCANCODE_Q: running = !quit_ok(); break;
     }
 }
 
@@ -197,7 +202,7 @@ int main(int argc, char **argv) {
         }
         if (!got) continue;
         do {
-        if (e.type == SDL_QUIT) running = !leave_ok();
+        if (e.type == SDL_QUIT) running = !quit_ok();
         else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { compare = 0; quick = 0; update_texture(); }
         else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) rescan();
         else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { panning = 0; mouse(&e); }

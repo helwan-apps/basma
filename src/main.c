@@ -21,6 +21,7 @@ static void open_dialog(void) {
 
 static void color(int *v, int step, int lo, int hi, int repeat) {
     static int mine, *owner;   /* the undo step and value that key repeats belong to */
+    if (clampi(*v + step, lo, hi) == *v) return;   /* at the limit: nothing to undo */
     /* a load, save or undo while the key is held needs a new undo step */
     if (!repeat || v != owner || !dirty() || mine != history_rev()) {
         if (!history_push_adj()) { owner = NULL; return; }
@@ -31,7 +32,33 @@ static void color(int *v, int step, int lo, int hi, int repeat) {
     update_texture();
 }
 
+/* keys that keep acting while held; toggles and dialogs act once per press */
+static int repeats(int key) {
+    static const int k[] = {SDL_SCANCODE_B, SDL_SCANCODE_C, SDL_SCANCODE_S, SDL_SCANCODE_G, SDL_SCANCODE_Z,
+        SDL_SCANCODE_Y, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_MINUS, SDL_SCANCODE_EQUALS,
+        SDL_SCANCODE_KP_MINUS, SDL_SCANCODE_KP_PLUS, SDL_SCANCODE_LEFTBRACKET, SDL_SCANCODE_RIGHTBRACKET};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++)
+        if (k[i] == key) return 1;
+    return 0;
+}
+
+/* records an undo step only when the adjustments really change */
+static void set_adj(Adjust next) {
+    if (!memcmp(&next, &adj, sizeof adj) || !history_push_adj()) return;
+    adj = next;
+    update_texture();
+}
+
+static void auto_fix(void) {
+    Adjust old = adj;
+    auto_enhance();
+    Adjust next = adj;
+    adj = old;
+    set_adj(next);
+}
+
 static void act(int key, SDL_Keymod mod, int repeat) {
+    if (repeat && !repeats(key)) return;
     int shift = mod & KMOD_SHIFT, delta = shift ? -5 : 5;
     if (mod & KMOD_CTRL) {
         if (key == SDL_SCANCODE_C) clip_copy();
@@ -62,8 +89,8 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_M: if (history_push_adj()) { adj.mono = !adj.mono; update_texture(); } break;
     case SDL_SCANCODE_I: if (history_push_adj()) { adj.invert = !adj.invert; update_texture(); } break;
     case SDL_SCANCODE_P: if (history_push_adj()) { adj.sepia = !adj.sepia; update_texture(); } break;
-    case SDL_SCANCODE_0: if (history_push_adj()) { adj = (Adjust){0}; update_texture(); } break;
-    case SDL_SCANCODE_A: if (history_push_adj()) { auto_enhance(); update_texture(); } break;
+    case SDL_SCANCODE_0: set_adj((Adjust){0}); break;
+    case SDL_SCANCODE_A: auto_fix(); break;
     case SDL_SCANCODE_R: transform(shift != 0); break;
     case SDL_SCANCODE_H: transform(2); break;
     case SDL_SCANCODE_V: transform(3); break;
@@ -106,28 +133,38 @@ int main(int argc, char **argv) {
     ui_init();
     settings(0);
 
-    if (argc <= 2) open_checked(argc == 2 ? argv[1] : ".", 0);
+    if (argc == 2) open_checked(argv[1], 0);
     else {
+        /* with no arguments, a folder without images is not an error */
+        if (argc < 2) open_path(".");
         for (int i = 1; i < argc; i++) add_file(argv[i]);
         int i = 0;
         while (i < nfiles && !load(i)) i++;
-        if (i == nfiles) error("Cannot open image", "None of the files could be opened");
+        if (nfiles && i == nfiles) error("Cannot open image", "None of the files could be opened");
     }
 
     SDL_Event e;
+    int panning = 0;   /* only a drag that starts on the image moves it */
     while (running) {
         draw();
-        if (!SDL_WaitEventTimeout(&e, slide ? 100 : 1000)) {
-            if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) { if (dirty()) slide = 0; else step(1); last = SDL_GetTicks(); }
-            continue;
+        int got = SDL_WaitEventTimeout(&e, slide ? 100 : 1000);
+        /* checked even while events keep coming, or mouse movement stalls the show */
+        if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) {
+            if (dirty()) slide = 0;
+            else if (!cropping) step(1);
+            last = SDL_GetTicks();
         }
+        if (!got) continue;
         do {
         if (e.type == SDL_QUIT) running = !leave_ok();
         else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { compare = 0; update_texture(); }
+        else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { panning = 0; mouse(&e); }
         else if (mouse(&e)) continue;
         else if (e.type == SDL_DROPFILE) { if (leave_ok()) open_checked(e.drop.file, 0); SDL_free(e.drop.file); }
         else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+            int menu = menu_open;
             int key = toolbar_hit(e.button.x, e.button.y);
+            panning = !key && !menu && e.button.y < view_h();
             if (key) act(key, KMOD_NONE, 0);
         } else if (e.type == SDL_MOUSEWHEEL) {
             if (menu_open) { menu_scroll_by(-e.wheel.y); continue; }
@@ -135,7 +172,7 @@ int main(int argc, char **argv) {
             SDL_GetMouseState(&mx, &my);
             SDL_GetRendererOutputSize(ren, &W, &H);
             zoom_at(e.wheel.y > 0 ? 1.15f : 1 / 1.15f, mx - W / 2.0f, my - view_h() / 2.0f);
-        } else if (e.type == SDL_MOUSEMOTION && (e.motion.state & SDL_BUTTON_LMASK)) {
+        } else if (e.type == SDL_MOUSEMOTION && (e.motion.state & SDL_BUTTON_LMASK) && panning) {
             panx += e.motion.xrel; pany += e.motion.yrel; fit = 0;
         } else if (e.type == SDL_KEYDOWN) act(e.key.keysym.scancode, e.key.keysym.mod, e.key.repeat);
         else if (e.type == SDL_KEYUP && e.key.keysym.scancode == SDL_SCANCODE_TAB) { compare = 0; update_texture(); }

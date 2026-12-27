@@ -137,7 +137,8 @@ static void exif_line(ExifContent *c, void *unused) {
 static void read_info(void) {
     struct stat st = {0};
     stat(files[cur], &st);
-    const char *dot = strrchr(files[cur], '.');
+    const char *slash = strrchr(files[cur], '/');   /* a folder name may have a dot */
+    const char *dot = strrchr(slash ? slash : files[cur], '.');
     snprintf(lines[0], sizeof lines[0], "File: %.1f KB   Format: %s", st.st_size / 1024.0, dot ? dot + 1 : "?");
     nlines = 1;
     ExifData *d = exif_data_new_from_file(files[cur]);
@@ -248,9 +249,11 @@ int mouse(const SDL_Event *e) {
     }
     if (sliders && x >= W - PW && y < 190) {
         int i = clampi((y - 10) / 45, 0, 3);
-        if (!history_push_adj()) return 1;
-        if (x >= W - 34) { *values[i] = 0; update_texture(); }
-        else { drag = i; drag_rev = history_rev(); slide_to(x, W); }
+        int row = y - 10 - i * 45;   /* the label is above, the controls below */
+        if (row < 18 || row >= 40) return 1;
+        if (x >= W - 34) {
+            if (*values[i] && history_push_adj()) { *values[i] = 0; update_texture(); }
+        } else if (x >= W - PW + 4 && x < W - PW + 220 && history_push_adj()) { drag = i; drag_rev = history_rev(); slide_to(x, W); }
         return 1;
     }
     if (cropping && orig) {

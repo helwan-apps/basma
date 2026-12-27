@@ -26,8 +26,8 @@ void add_dir(const char *dir) {
     char path[4096];
     while ((e = readdir(d)))
         if (is_image(e->d_name)) {
-            snprintf(path, sizeof path, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", e->d_name);
-            add_file(path);
+            int len = snprintf(path, sizeof path, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", e->d_name);
+            if (len > 0 && len < (int)sizeof path) add_file(path);
         }
     closedir(d);
     if (nfiles > start) qsort(files + start, nfiles - start, sizeof *files, cmp);
@@ -43,6 +43,7 @@ void open_path(const char *p) {
     char dir[4096], full[8192];
     const char *slash = strrchr(p, '/');
     const char *name = slash ? slash + 1 : p;
+    if (strlen(p) >= sizeof dir) return;
     if (slash == p) strcpy(dir, "/");
     else if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
     else strcpy(dir, ".");

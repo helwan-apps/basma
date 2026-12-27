@@ -2,7 +2,7 @@
 #include "app.h"
 #define CACHE 64
 #define PW 260
-static struct { char *path; SDL_Texture *t; int w, h; } cache[CACHE];
+static struct { char *path; SDL_Texture *t; int w, h; struct timespec mtime; off_t size; } cache[CACHE];
 static int next, drag = -1, selecting;
 static float ax, ay;
 static SDL_Rect sel;
@@ -25,20 +25,31 @@ static void fill(int x, int y, int w, int h, int r, int g, int b, int a) {
 }
 
 static int thumb(const char *path) {
-    for (int i = 0; i < CACHE; i++)
-        if (cache[i].path && !strcmp(cache[i].path, path)) return i;
-    int i = next;
-    next = (next + 1) % CACHE;
+    struct stat st = {0};
+    stat(path, &st);
+    int i = 0;
+    while (i < CACHE && !(cache[i].path && !strcmp(cache[i].path, path))) i++;
+    if (i < CACHE && cache[i].size == st.st_size && cache[i].mtime.tv_sec == st.st_mtim.tv_sec &&
+        cache[i].mtime.tv_nsec == st.st_mtim.tv_nsec) return i;
+    if (i == CACHE) { i = next; next = (next + 1) % CACHE; }
     SDL_free(cache[i].path);
     SDL_DestroyTexture(cache[i].t);
     cache[i].path = SDL_strdup(path);
     cache[i].t = NULL;
-    SDL_Surface *l = IMG_Load(path);
+    cache[i].w = cache[i].h = 0;
+    cache[i].mtime = st.st_mtim;
+    cache[i].size = st.st_size;
+    /* prefer the small preview inside the EXIF data; skip very large files without one */
+    SDL_Surface *l = NULL;
+    ExifData *d = exif_data_new_from_file(path);
+    if (d && d->data && d->size) l = IMG_Load_RW(SDL_RWFromMem(d->data, d->size), 1);
+    if (d) exif_data_unref(d);
+    if (!l && st.st_size <= 8 << 20) l = IMG_Load(path);
     SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
     SDL_FreeSurface(l);
     if (s) {
         float k = fminf((STRIP - 8.0f) / s->w, (STRIP - 8.0f) / s->h);
-        s = scaled(s, SDL_max(1, (int)(s->w * k)), SDL_max(1, (int)(s->h * k)));
+        s = take(s, scaled(s, SDL_max(1, (int)(s->w * k)), SDL_max(1, (int)(s->h * k))));
         s = oriented(s, path);
         cache[i].t = SDL_CreateTextureFromSurface(ren, s);
         cache[i].w = s->w;
@@ -117,7 +128,7 @@ void overlays(void) {
             text("0", W - 26, y + 20);
         }
     }
-    if (thumbs) {
+    if (thumbs_on()) {
         int top = H - BAR - STRIP, first = first_thumb(W);
         fill(0, top, W, STRIP, 16, 16, 20, 255);
         for (int i = first, x = 0; i < nfiles && x < W; i++, x += STRIP) {
@@ -125,6 +136,7 @@ void overlays(void) {
             SDL_Rect r = {x + (STRIP - cache[c].w) / 2, top + (STRIP - cache[c].h) / 2, cache[c].w, cache[c].h};
             if (i == cur) fill(x, top, STRIP, STRIP, 43, 95, 217, 255);
             if (cache[c].t) SDL_RenderCopy(ren, cache[c].t, NULL, &r);
+            else fill(x + 8, top + 8, STRIP - 16, STRIP - 16, 90, 90, 100, 255);
         }
     }
 }
@@ -149,12 +161,12 @@ static void select_to(int mx, int my) {
 }
 
 void crop_apply(void) {
-    if (!orig || sel.w < 1 || sel.h < 1) return;
-    history_push();
-    orig = cropped(orig, sel);
+    if (!orig) return;
+    SDL_Rect whole = {0, 0, orig->w, orig->h};
+    if (!SDL_IntersectRect(&sel, &whole, &sel)) return;
     cropping = 0;
     fit = 1;
-    rebuild();
+    commit(cropped(orig, sel));
 }
 
 /* returns 1 when a panel consumed the event */
@@ -171,14 +183,14 @@ int mouse(const SDL_Event *e) {
     int x = e->button.x, y = e->button.y;
     if (menu_open) return 0;   /* the More menu gets the click first */
     if (y >= H - BAR) return 0;   /* toolbar */
-    if (thumbs && y >= view_h()) {
+    if (thumbs_on() && y >= view_h()) {
         int i = first_thumb(W) + x / STRIP;
-        if (i < nfiles && i != cur && leave_ok()) load(i);
+        if (i < nfiles && i != cur && leave_ok() && !load(i)) error("Cannot open image", files[i]);
         return 1;
     }
     if (sliders && x >= W - PW && y < 190) {
         int i = clampi((y - 10) / 45, 0, 3);
-        history_push_adj();
+        if (!history_push_adj()) return 1;
         if (x >= W - 34) { *values[i] = 0; update_texture(); }
         else { drag = i; slide_to(x, W); }
         return 1;

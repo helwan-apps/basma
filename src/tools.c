@@ -5,35 +5,38 @@ int ask(const char *cmd, char *out, int size) {
     if (!p) return 0;
     if (!fgets(out, size, p)) out[0] = 0;
     int rc = pclose(p);
+    if (!strchr(out, '\n')) return 0;   /* too long: never use a cut path */
     out[strcspn(out, "\n")] = 0;
     return !rc && *out;
 }
 
+/* these never free the input and return NULL on failure */
 SDL_Surface *cropped(SDL_Surface *s, SDL_Rect r) {
     SDL_Surface *n = SDL_CreateRGBSurfaceWithFormat(0, r.w, r.h, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (!n) return s;
+    if (!n) return NULL;
     SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
-    SDL_BlitSurface(s, &r, n, NULL);
-    SDL_FreeSurface(s);
+    if (SDL_BlitSurface(s, &r, n, NULL)) { SDL_FreeSurface(n); return NULL; }
     return n;
 }
 
 static SDL_Surface *stretch(SDL_Surface *s, int w, int h) {
     SDL_Surface *n = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (!n) return s;
-    SDL_SoftStretchLinear(s, NULL, n, NULL);
-    SDL_FreeSurface(s);
+    if (n && SDL_SoftStretchLinear(s, NULL, n, NULL)) { SDL_FreeSurface(n); n = NULL; }
     return n;
 }
 
 /* halve in steps first, so large reductions stay smooth */
 SDL_Surface *scaled(SDL_Surface *s, int w, int h) {
-    while (s->w / 2 >= w && s->h / 2 >= h) {
-        int before = s->w;
-        s = stretch(s, s->w / 2, s->h / 2);
-        if (s->w == before) break;
+    SDL_Surface *src = s;
+    while (src->w / 2 >= w && src->h / 2 >= h) {
+        SDL_Surface *half = stretch(src, src->w / 2, src->h / 2);
+        if (src != s) SDL_FreeSurface(src);
+        if (!half) return NULL;
+        src = half;
     }
-    return stretch(s, w, h);
+    SDL_Surface *n = stretch(src, w, h);
+    if (src != s) SDL_FreeSurface(src);
+    return n;
 }
 
 /* "W|H": one empty field keeps the aspect ratio; both empty keeps the size */
@@ -47,27 +50,23 @@ static int ask_size(int *w, int *h) {
     return 1;
 }
 
-/* limits apply to the final size, including the side derived from the ratio */
-static int size_ok(const SDL_Surface *s, int w, int h) {
-    if (!w && !h) return 1;
-    double fw = w ? w : (double)s->w * h / s->h, fh = h ? h : (double)s->h * w / s->w;
-    return fw <= 20000 && fh <= 20000 && fw * fh <= 100e6;
-}
-
-static SDL_Surface *resized(SDL_Surface *s, int w, int h) {
-    if (!w && !h) return s;
-    if (!w) w = SDL_max(1, (int)((double)s->w * h / s->h));
-    if (!h) h = SDL_max(1, (int)((double)s->h * w / s->w));
-    return scaled(s, w, h);
+/* turns the request into the exact output size, then checks the limits */
+static int final_size(const SDL_Surface *s, int *w, int *h) {
+    double fw = *w, fh = *h;
+    if (!*w && !*h) { fw = s->w; fh = s->h; }
+    else if (!*w) fw = SDL_max(1.0, floor((double)s->w * *h / s->h));
+    else if (!*h) fh = SDL_max(1.0, floor((double)s->h * *w / s->w));
+    if (fw > 20000 || fh > 20000 || fw * fh > 100e6) return 0;
+    *w = (int)fw;
+    *h = (int)fh;
+    return 1;
 }
 
 void resize_dialog(void) {
     int w, h;
     if (!orig || !ask_size(&w, &h) || (!w && !h)) return;
-    if (!size_ok(orig, w, h)) { error("Resize", "Result is too large (max 20000 px per side, 100 MP)"); return; }
-    history_push();
-    orig = resized(orig, w, h);
-    rebuild();
+    if (!final_size(orig, &w, &h)) { error("Resize", "Result is too large (max 20000 px per side, 100 MP)"); return; }
+    commit(scaled(orig, w, h));
 }
 
 /* applies colour sliders, crop ratio (centred) and size to every listed image */
@@ -86,10 +85,16 @@ void batch(void) {
         float k = ratios[ratio];
         if (k > 0) {
             int cw = SDL_min(s->w, (int)(s->h * k)), ch = SDL_min(s->h, (int)(s->w / k));
-            s = cropped(s, (SDL_Rect){(s->w - cw) / 2, (s->h - ch) / 2, SDL_max(1, cw), SDL_max(1, ch)});
+            SDL_Surface *c = cropped(s, (SDL_Rect){(s->w - cw) / 2, (s->h - ch) / 2, SDL_max(1, cw), SDL_max(1, ch)});
+            SDL_FreeSurface(s);
+            if (!(s = c)) { failed++; continue; }
         }
-        if (!size_ok(s, w, h)) { SDL_FreeSurface(s); failed++; continue; }
-        s = resized(s, w, h);
+        if (w || h) {
+            int ow = w, oh = h;
+            SDL_Surface *r2 = final_size(s, &ow, &oh) ? scaled(s, ow, oh) : NULL;
+            SDL_FreeSurface(s);
+            if (!(s = r2)) { failed++; continue; }
+        }
         apply(s, s, &adj);
         const char *name = strrchr(files[i], '/');
         name = name ? name + 1 : files[i];
@@ -97,6 +102,7 @@ void batch(void) {
         int len = dot ? (int)(dot - name) : (int)strlen(name);
         int jpg = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
         int n = 0, r;
+        if (strlen(dir) + len + 16 >= sizeof out) { failed++; SDL_FreeSurface(s); continue; }
         do {
             if (n++) snprintf(out, sizeof out, "%s/%.*s_%d.%s", dir, len, name, n, jpg ? "jpg" : "png");
             else snprintf(out, sizeof out, "%s/%.*s.%s", dir, len, name, jpg ? "jpg" : "png");

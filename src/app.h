@@ -30,9 +30,15 @@ void auto_enhance(void);
 void update_texture(void);
 void rebuild(void);
 void transform(int op);
-void load(int i);
-void history_push(void);
-void history_push_adj(void);
+int load(int i);   /* 0: failed, current image untouched */
+void step(int d);
+int open_checked(const char *path, int single);
+int history_push(void);   /* 0: do not apply the change */
+void commit(SDL_Surface *n);   /* takes a finished result, NULL = failed */
+SDL_Surface *take(SDL_Surface *old, SDL_Surface *next);
+int history_push_adj(void);
+void flush_texture(void);
+int thumbs_on(void);
 extern int menu_open, gen;
 int dirty(void);
 int leave_ok(void);

@@ -15,17 +15,14 @@ static Uint32 last;
 int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static void open_dialog(void) {
-    FILE *p = popen("zenity --file-selection --title=Open", "r");
-    if (!p) return;
-    char f[4096] = "";
-    if (!fgets(f, sizeof f, p)) f[0] = 0;
-    pclose(p);
-    f[strcspn(f, "\n")] = 0;
-    if (*f && leave_ok()) { open_path(f); load(cur); }
+    char f[4096];
+    if (ask("zenity --file-selection --title=Open", f, sizeof f) && leave_ok()) open_checked(f, 0);
 }
 
 static void color(int *v, int step, int lo, int hi, int repeat) {
-    if (!repeat) history_push_adj();
+    static int allowed;
+    if (!repeat) allowed = history_push_adj();
+    if (!allowed) return;
     *v = clampi(*v + step, lo, hi);
     update_texture();
 }
@@ -58,21 +55,21 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_C: color(&adj.contrast, step, -90, 200, repeat); break;
     case SDL_SCANCODE_S: color(&adj.sat, step, -100, 200, repeat); break;
     case SDL_SCANCODE_G: color(&adj.gamma, step, -80, 200, repeat); break;
-    case SDL_SCANCODE_M: history_push_adj(); adj.mono = !adj.mono; update_texture(); break;
-    case SDL_SCANCODE_I: history_push_adj(); adj.invert = !adj.invert; update_texture(); break;
-    case SDL_SCANCODE_P: history_push_adj(); adj.sepia = !adj.sepia; update_texture(); break;
-    case SDL_SCANCODE_0: history_push_adj(); adj = (Adjust){0}; update_texture(); break;
-    case SDL_SCANCODE_A: history_push_adj(); auto_enhance(); update_texture(); break;
-    case SDL_SCANCODE_R: history_push(); transform(shift != 0); break;
-    case SDL_SCANCODE_H: history_push(); transform(2); break;
-    case SDL_SCANCODE_V: history_push(); transform(3); break;
+    case SDL_SCANCODE_M: if (history_push_adj()) { adj.mono = !adj.mono; update_texture(); } break;
+    case SDL_SCANCODE_I: if (history_push_adj()) { adj.invert = !adj.invert; update_texture(); } break;
+    case SDL_SCANCODE_P: if (history_push_adj()) { adj.sepia = !adj.sepia; update_texture(); } break;
+    case SDL_SCANCODE_0: if (history_push_adj()) { adj = (Adjust){0}; update_texture(); } break;
+    case SDL_SCANCODE_A: if (history_push_adj()) { auto_enhance(); update_texture(); } break;
+    case SDL_SCANCODE_R: transform(shift != 0); break;
+    case SDL_SCANCODE_H: transform(2); break;
+    case SDL_SCANCODE_V: transform(3); break;
     case SDL_SCANCODE_Z: history_step(0); break;
     case SDL_SCANCODE_Y: history_step(1); break;
     case SDL_SCANCODE_W: save_as(); break;
     case SDL_SCANCODE_O: open_dialog(); break;
     case SDL_SCANCODE_TAB: compare = 1; update_texture(); break;
-    case SDL_SCANCODE_RIGHT: if (leave_ok()) load(cur + 1); break;
-    case SDL_SCANCODE_LEFT: if (leave_ok()) load(cur - 1); break;
+    case SDL_SCANCODE_RIGHT: if (leave_ok()) step(1); break;
+    case SDL_SCANCODE_LEFT: if (leave_ok()) step(-1); break;
     case SDL_SCANCODE_EQUALS: case SDL_SCANCODE_KP_PLUS: zoom_at(1.2f, 0, 0); break;
     case SDL_SCANCODE_MINUS: case SDL_SCANCODE_KP_MINUS: zoom_at(1 / 1.2f, 0, 0); break;
     case SDL_SCANCODE_F: fit = 1; break;
@@ -105,21 +102,25 @@ int main(int argc, char **argv) {
     ui_init();
     settings(0);
 
-    if (argc == 2) open_path(argv[1]);
-    else if (argc > 2) for (int i = 1; i < argc; i++) add_file(argv[i]);
-    else open_path(".");
-    load(cur);
+    if (argc <= 2) open_checked(argc == 2 ? argv[1] : ".", 0);
+    else {
+        for (int i = 1; i < argc; i++) add_file(argv[i]);
+        int i = 0;
+        while (i < nfiles && !load(i)) i++;
+        if (i == nfiles) error("Cannot open image", "None of the files could be opened");
+    }
 
     SDL_Event e;
     while (running) {
         draw();
         if (!SDL_WaitEventTimeout(&e, slide ? 100 : 1000)) {
-            if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) { if (dirty()) slide = 0; else load(cur + 1); last = SDL_GetTicks(); }
+            if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) { if (dirty()) slide = 0; else step(1); last = SDL_GetTicks(); }
             continue;
         }
+        do {
         if (e.type == SDL_QUIT) running = !leave_ok();
         else if (mouse(&e)) continue;
-        else if (e.type == SDL_DROPFILE) { if (leave_ok()) { open_path(e.drop.file); load(cur); } SDL_free(e.drop.file); }
+        else if (e.type == SDL_DROPFILE) { if (leave_ok()) open_checked(e.drop.file, 0); SDL_free(e.drop.file); }
         else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
             int key = toolbar_hit(e.button.x, e.button.y);
             if (key) act(key, KMOD_NONE, 0);
@@ -133,6 +134,7 @@ int main(int argc, char **argv) {
             panx += e.motion.xrel; pany += e.motion.yrel; fit = 0;
         } else if (e.type == SDL_KEYDOWN) act(e.key.keysym.scancode, e.key.keysym.mod, e.key.repeat);
         else if (e.type == SDL_KEYUP && e.key.keysym.scancode == SDL_SCANCODE_TAB) { compare = 0; update_texture(); }
+        } while (running && SDL_PollEvent(&e));   /* drain, then redraw once */
     }
     settings(1);
     SDL_Quit();

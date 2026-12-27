@@ -1,6 +1,6 @@
 #include "app.h"
 #define MAX_STEPS 64
-#define BUDGET ((size_t)512 << 20)   /* undo and redo together */
+#define LIMIT ((size_t)512 << 20)   /* undo/redo snapshots only, not the whole program */
 typedef struct { SDL_Surface *img; Adjust adj; int rev; } State;
 typedef struct { State s[MAX_STEPS]; int n; size_t bytes; } Stack;
 static Stack undo, redo;
@@ -16,15 +16,16 @@ static void drop_oldest(Stack *k) {
 
 static void clear(Stack *k) { while (k->n) drop_oldest(k); }
 
-/* one snapshot is kept even if it alone exceeds the budget */
 static int push(Stack *k, int with_image) {
     if (!orig) return 0;
     SDL_Surface *img = NULL;
     if (with_image) {
         size_t need = size_of(orig);
-        while (undo.bytes + redo.bytes && undo.bytes + redo.bytes + need > BUDGET)
+        /* copy first: nothing old is dropped unless the new snapshot exists */
+        if (need > LIMIT || !(img = SDL_DuplicateSurface(orig))) return 0;
+        need = size_of(img);
+        while (undo.bytes + redo.bytes && undo.bytes + redo.bytes + need > LIMIT)
             drop_oldest(undo.bytes >= redo.bytes ? &undo : &redo);
-        if (!(img = SDL_DuplicateSurface(orig))) return 0;
     }
     if (k->n == MAX_STEPS) drop_oldest(k);
     k->s[k->n++] = (State){img, adj, rev};
@@ -32,13 +33,36 @@ static int push(Stack *k, int with_image) {
     return 1;
 }
 
-static void change(int with_image) {
-    if (push(&undo, with_image)) clear(&redo);
-    rev = ++last;
+static int confirm_no_undo(void) {
+    const SDL_MessageBoxButtonData b[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+        {0, 1, "Continue"}};
+    const SDL_MessageBoxData d = {SDL_MESSAGEBOX_WARNING, win, "Not enough memory for undo",
+        "This change cannot be undone, and earlier history will be cleared. Continue?", 2, b, NULL};
+    int hit = 0;
+    return !SDL_ShowMessageBox(&d, &hit) && hit == 1;
 }
 
-void history_push(void) { change(1); }
-void history_push_adj(void) { change(0); }
+static int change(int with_image) {
+    if (!orig) return 0;
+    if (push(&undo, with_image)) clear(&redo);
+    else if (confirm_no_undo()) { clear(&undo); clear(&redo); }
+    else return 0;
+    rev = ++last;
+    return 1;
+}
+
+int history_push(void) { return change(1); }
+int history_push_adj(void) { return change(0); }
+
+void commit(SDL_Surface *n) {
+    if (!n) { error("Edit failed", "Not enough memory. The image was not changed."); return; }
+    if (!history_push()) { SDL_FreeSurface(n); return; }
+    SDL_FreeSurface(orig);
+    orig = n;
+    rebuild();
+}
+
 void history_clear(void) { clear(&undo); clear(&redo); rev = saved = last = 0; }
 int dirty(void) { return orig && rev != saved; }
 void mark_saved(int yes) { saved = yes ? rev : -1; }
@@ -48,10 +72,11 @@ void history_step(int fwd) {
     if (!from->n) return;
     State st = from->s[--from->n];   /* popped first, so trimming cannot free it */
     from->bytes -= size_of(st.img);
+    /* if the current image cannot be kept, still step, but say so */
     if (!push(to, st.img != NULL)) {
-        from->s[from->n++] = st;
-        from->bytes += size_of(st.img);
-        return;
+        clear(to);
+        error("History", fwd ? "Not enough memory: this redo cannot be undone."
+                             : "Not enough memory: this undo cannot be redone.");
     }
     adj = st.adj;
     rev = st.rev;

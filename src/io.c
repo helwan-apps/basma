@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -12,33 +13,32 @@ static int write_fd(SDL_Surface *s, int fd, int jpg) {
     if (!f) { close(fd); return 0; }
     SDL_RWops *rw = SDL_RWFromFP(f, SDL_FALSE);
     int ok = rw && !(jpg ? IMG_SaveJPG_RW(s, rw, 0, quality) : IMG_SavePNG_RW(s, rw, 0));
-    if (rw) SDL_RWclose(rw);
+    if (rw && SDL_RWclose(rw)) ok = 0;
+    if (fflush(f) || ferror(f) || fsync(fd)) ok = 0;
     if (fclose(f)) ok = 0;
     return ok;
 }
 
+/* writes a hidden temp file, then gives it the final name without replacing */
 int write_new(SDL_Surface *s, const char *path, int jpg) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
-    if (fd < 0) return errno == EEXIST ? -1 : 0;
-    int ok = write_fd(s, fd, jpg);
-    if (!ok) unlink(path);
-    return ok;
-}
-
-/* replace a file the user confirmed, only if it is still the same file */
-static int write_over(SDL_Surface *s, const char *path, int jpg, const struct stat *seen) {
-    char tmp[4200];
-    snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
+    struct stat st;
+    if (!lstat(path, &st)) return -1;
+    char tmp[8400];
+    const char *slash = strrchr(path, '/');
+    int len = snprintf(tmp, sizeof tmp, "%.*s.basma-XXXXXX", slash ? (int)(slash - path + 1) : 0, path);
+    if (len < 0 || len >= (int)sizeof tmp) return 0;
     int fd = mkstemp(tmp);
     if (fd < 0) return 0;
-    fchmod(fd, seen->st_mode & 0777);
-    struct stat now;
-    int ok = write_fd(s, fd, jpg) && !lstat(path, &now) && now.st_ino == seen->st_ino &&
-             now.st_dev == seen->st_dev && now.st_size == seen->st_size &&
-             now.st_mtim.tv_sec == seen->st_mtim.tv_sec && now.st_mtim.tv_nsec == seen->st_mtim.tv_nsec &&
-             !rename(tmp, path);
-    if (!ok) unlink(tmp);
-    return ok;
+    mode_t um = umask(0);
+    umask(um);
+    fchmod(fd, 0666 & ~um);
+    int r = write_fd(s, fd, jpg);
+    if (r && link(tmp, path)) {   /* some filesystems have no hard links */
+        if (errno == EEXIST) r = -1;
+        else if (renameat2(AT_FDCWD, tmp, AT_FDCWD, path, RENAME_NOREPLACE)) r = errno == EEXIST ? -1 : 0;
+    }
+    unlink(tmp);
+    return r;
 }
 
 static SDL_Surface *rendered(void) {
@@ -49,15 +49,8 @@ static SDL_Surface *rendered(void) {
 
 void save_as(void) {
     if (!orig) return;
-    FILE *p = popen("zenity --file-selection --save --confirm-overwrite --title='Save as (.png / .jpg)'", "r");
-    if (!p) return;
-    char out[4096] = "";
-    if (!fgets(out, sizeof out, p)) out[0] = 0;
-    pclose(p);
-    out[strcspn(out, "\n")] = 0;
-    if (!*out) return;
-    struct stat seen;
-    int existed = !lstat(out, &seen);
+    char out[4096];
+    if (!ask("zenity --file-selection --save --title='Save as (.png / .jpg)'", out, sizeof out)) return;
     const char *d = strrchr(out, '.');
     if (!d || (strcasecmp(d, ".png") && strcasecmp(d, ".jpg") && strcasecmp(d, ".jpeg"))) {
         error("Not saved", "End the file name with .png or .jpg");
@@ -77,10 +70,11 @@ void save_as(void) {
     }
     SDL_Surface *s = rendered();
     int jpg = strcasecmp(d, ".png") != 0;
-    int ok = s ? (existed ? write_over(s, out, jpg, &seen) : write_new(s, out, jpg)) : 0;
+    int ok = s ? write_new(s, out, jpg) : 0;
     SDL_FreeSurface(s);
     if (ok == 1) mark_saved(1);
-    else error("Save failed", "Could not write the file, or it changed while saving. Try another name.");
+    else if (ok < 0) error("Not saved", "That file already exists. Basma never replaces files: choose a new name.");
+    else error("Save failed", "Could not write the file.");
 }
 
 static char pasted[4096];
@@ -89,7 +83,8 @@ static void drop_pasted(void) { if (*pasted) unlink(pasted); }
 /* private, uniquely named file (0600); exported as $BASMA_CLIP for the shell */
 static int temp_file(char *path, int size) {
     const char *dir = getenv("XDG_RUNTIME_DIR");
-    snprintf(path, size, "%s/basma-clip-XXXXXX", dir ? dir : "/tmp");
+    int len = snprintf(path, size, "%s/basma-clip-XXXXXX", dir ? dir : "/tmp");
+    if (len < 0 || len >= size) return -1;
     int fd = mkstemp(path);
     if (fd >= 0) setenv("BASMA_CLIP", path, 1);
     return fd;
@@ -124,12 +119,9 @@ void clip_paste(void) {
         error("Paste failed", "No image in clipboard, or clipboard tool missing");
         return;
     }
+    if (!open_checked(path, 1)) { unlink(path); return; }
     drop_pasted();
-    snprintf(pasted, sizeof pasted, "%s", path);
+    memcpy(pasted, path, sizeof pasted);
     if (!registered) { atexit(drop_pasted); registered = 1; }
-    for (int i = 0; i < nfiles; i++) SDL_free(files[i]);
-    nfiles = 0;
-    add_file(pasted);
-    load(0);
     mark_saved(0);
 }

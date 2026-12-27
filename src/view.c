@@ -88,10 +88,16 @@ void zoom_at(float f, float mx, float my) {
     zoom = z; fit = 0;
 }
 
+int thumbs_on(void) {
+    int W, H;
+    SDL_GetRendererOutputSize(ren, &W, &H);
+    return thumbs && H >= BAR + STRIP + 64;   /* hidden in very short windows */
+}
+
 int view_h(void) {
     int W, H;
     SDL_GetRendererOutputSize(ren, &W, &H);
-    return H - BAR - (thumbs ? STRIP : 0);
+    return SDL_max(1, H - BAR - (thumbs_on() ? STRIP : 0));
 }
 
 SDL_FRect img_rect(void) {
@@ -102,6 +108,7 @@ SDL_FRect img_rect(void) {
 }
 
 void draw(void) {
+    flush_texture();
     int W, H;
     SDL_GetRendererOutputSize(ren, &W, &H);
     SDL_SetRenderDrawColor(ren, 24, 24, 28, 255);

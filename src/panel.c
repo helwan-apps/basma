@@ -161,6 +161,7 @@ int mouse(const SDL_Event *e) {
     }
     if (e->type != SDL_MOUSEBUTTONDOWN || e->button.button != SDL_BUTTON_LEFT) return 0;
     int x = e->button.x, y = e->button.y;
+    if (menu_open) return 0;   /* the More menu gets the click first */
     if (y >= H - BAR) return 0;   /* toolbar */
     if (thumbs && y >= view_h()) {
         int i = first_thumb(W) + x / STRIP;
@@ -169,7 +170,7 @@ int mouse(const SDL_Event *e) {
     }
     if (sliders && x >= W - PW && y < 190) {
         int i = clampi((y - 10) / 45, 0, 3);
-        history_push();
+        history_push_adj();
         if (x >= W - 34) { *values[i] = 0; update_texture(); }
         else { drag = i; slide_to(x, W); }
         return 1;

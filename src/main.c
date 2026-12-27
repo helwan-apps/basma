@@ -25,7 +25,7 @@ static void open_dialog(void) {
 }
 
 static void color(int *v, int step, int lo, int hi, int repeat) {
-    if (!repeat) history_push();
+    if (!repeat) history_push_adj();
     *v = clampi(*v + step, lo, hi);
     update_texture();
 }
@@ -41,6 +41,7 @@ static void act(int key, SDL_Keymod mod, int repeat) {
         else if (key == SDL_SCANCODE_O) open_dialog();
         return;
     }
+    if (menu_open && key == SDL_SCANCODE_ESCAPE) { menu_open = 0; return; }
     if (cropping && key == SDL_SCANCODE_RETURN) { crop_apply(); return; }
     if (cropping && key == SDL_SCANCODE_ESCAPE) { cropping = 0; return; }
     switch (key) {
@@ -57,11 +58,11 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_C: color(&adj.contrast, step, -90, 200, repeat); break;
     case SDL_SCANCODE_S: color(&adj.sat, step, -100, 200, repeat); break;
     case SDL_SCANCODE_G: color(&adj.gamma, step, -80, 200, repeat); break;
-    case SDL_SCANCODE_M: history_push(); adj.mono = !adj.mono; update_texture(); break;
-    case SDL_SCANCODE_I: history_push(); adj.invert = !adj.invert; update_texture(); break;
-    case SDL_SCANCODE_P: history_push(); adj.sepia = !adj.sepia; update_texture(); break;
-    case SDL_SCANCODE_0: history_push(); adj = (Adjust){0}; update_texture(); break;
-    case SDL_SCANCODE_A: history_push(); auto_enhance(); update_texture(); break;
+    case SDL_SCANCODE_M: history_push_adj(); adj.mono = !adj.mono; update_texture(); break;
+    case SDL_SCANCODE_I: history_push_adj(); adj.invert = !adj.invert; update_texture(); break;
+    case SDL_SCANCODE_P: history_push_adj(); adj.sepia = !adj.sepia; update_texture(); break;
+    case SDL_SCANCODE_0: history_push_adj(); adj = (Adjust){0}; update_texture(); break;
+    case SDL_SCANCODE_A: history_push_adj(); auto_enhance(); update_texture(); break;
     case SDL_SCANCODE_R: history_push(); transform(shift != 0); break;
     case SDL_SCANCODE_H: history_push(); transform(2); break;
     case SDL_SCANCODE_V: history_push(); transform(3); break;

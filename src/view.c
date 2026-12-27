@@ -8,7 +8,10 @@ static const struct { const char *label; int key; } btn[] = {
     {"Batch", SDL_SCANCODE_K}, {"Edit", SDL_SCANCODE_E}, {"Info", SDL_SCANCODE_D}, {"Thumbs", SDL_SCANCODE_N}};
 #define NBTN (int)(sizeof btn / sizeof *btn)
 static SDL_Texture *label[NBTN];
-static SDL_Rect box[NBTN];
+static SDL_Rect box[NBTN];   /* x in the bar, y = text height, w */
+static SDL_Texture *more_label;
+static int more_w = 50, more_h, menu_w = 50;
+int menu_open;
 
 void ui_init(void) {
     char path[4096] = "";
@@ -22,15 +25,53 @@ void ui_init(void) {
         if (s) { label[i] = SDL_CreateTextureFromSurface(ren, s); w = s->w + 10; h = s->h; SDL_FreeSurface(s); }
         box[i] = (SDL_Rect){x, h, w, BAR - 8};
         x += w + 3;
+        if (w > menu_w) menu_w = w;
     }
+    SDL_Surface *m = f ? TTF_RenderUTF8_Blended(f, "More", (SDL_Color){230, 230, 230, 255}) : NULL;
+    if (m) { more_label = SDL_CreateTextureFromSurface(ren, m); more_w = m->w + 10; more_h = m->h; SDL_FreeSurface(m); }
+}
+
+/* number of buttons that fit in the bar; the rest go under "More" */
+static int visible(int W) {
+    if (box[NBTN - 1].x + box[NBTN - 1].w + 4 <= W) return NBTN;
+    int n = 0;
+    while (n < NBTN && box[n].x + box[n].w + 3 + more_w + 4 <= W) n++;
+    return n;
+}
+
+/* screen rectangle of button i; i == NBTN is "More" */
+static SDL_Rect place(int i, int W, int H) {
+    int n = visible(W);
+    if (i == NBTN) return (SDL_Rect){n ? box[n - 1].x + box[n - 1].w + 3 : 4, H - BAR + 4, more_w, BAR - 8};
+    if (i < n) return (SDL_Rect){box[i].x, H - BAR + 4, box[i].w, BAR - 8};
+    /* menu: columns growing upwards and leftwards from the right edge */
+    int rows = SDL_max(1, (H - BAR) / (BAR - 6)), k = i - n, count = NBTN - n;
+    int col = k / rows, row = k % rows, in_col = SDL_min(rows, count - col * rows);
+    return (SDL_Rect){W - (col + 1) * (menu_w + 3), H - BAR - (in_col - row) * (BAR - 6), menu_w, BAR - 8};
 }
 
 int toolbar_hit(int x, int y) {
-    int W, H;
+    int W, H, n;
     SDL_GetRendererOutputSize(ren, &W, &H);
-    for (int i = 0; i < NBTN; i++)
-        if (y >= H - BAR && x >= box[i].x && x < box[i].x + box[i].w) return btn[i].key;
+    n = visible(W);
+    SDL_Point p = {x, y};
+    for (int i = 0; i <= NBTN; i++) {
+        if ((i == NBTN && n == NBTN) || (i >= n && i < NBTN && !menu_open)) continue;
+        SDL_Rect r = place(i, W, H);
+        if (!SDL_PointInRect(&p, &r)) continue;
+        if (i == NBTN) { menu_open = !menu_open; return 0; }
+        menu_open = 0;
+        return btn[i].key;
+    }
+    menu_open = 0;
     return 0;
+}
+
+static void button(SDL_Rect b, SDL_Texture *t, int th) {
+    SDL_SetRenderDrawColor(ren, 66, 66, 78, 255);
+    SDL_RenderFillRect(ren, &b);
+    SDL_Rect l = {b.x + 5, b.y + (b.h - th) / 2, 0, th};
+    if (t) { SDL_QueryTexture(t, NULL, NULL, &l.w, NULL); SDL_RenderCopy(ren, t, NULL, &l); }
 }
 
 void zoom_at(float f, float mx, float my) {
@@ -69,13 +110,11 @@ void draw(void) {
     SDL_Rect bar = {0, H - BAR, W, BAR};
     SDL_SetRenderDrawColor(ren, 40, 40, 48, 255);
     SDL_RenderFillRect(ren, &bar);
-    for (int i = 0; i < NBTN; i++) {
-        SDL_Rect b = {box[i].x, H - BAR + 4, box[i].w, box[i].h};
-        SDL_SetRenderDrawColor(ren, 66, 66, 78, 255);
-        SDL_RenderFillRect(ren, &b);
-        SDL_Rect l = {b.x + 5, b.y + (b.h - box[i].y) / 2, b.w - 10, box[i].y};
-        if (label[i]) SDL_RenderCopy(ren, label[i], NULL, &l);
-    }
+    int n = visible(W);
+    if (n == NBTN) menu_open = 0;
+    for (int i = 0; i < NBTN; i++)
+        if (i < n || menu_open) button(place(i, W, H), label[i], box[i].y);
+    if (n < NBTN) button(place(NBTN, W, H), more_label, more_h);
     SDL_SetWindowTitle(win, t);
     SDL_RenderPresent(ren);
 }

@@ -32,6 +32,8 @@ void rebuild(void);
 void transform(int op);
 void load(int i);
 void history_push(void);
+void history_push_adj(void);
+extern int menu_open;
 void history_step(int redo);
 void history_clear(void);
 void save_as(void);

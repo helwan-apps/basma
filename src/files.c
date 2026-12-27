@@ -26,7 +26,7 @@ void add_dir(const char *dir) {
     char path[4096];
     while ((e = readdir(d)))
         if (is_image(e->d_name)) {
-            snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+            snprintf(path, sizeof path, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", e->d_name);
             add_file(path);
         }
     closedir(d);
@@ -43,10 +43,11 @@ void open_path(const char *p) {
     char dir[4096], full[8192];
     const char *slash = strrchr(p, '/');
     const char *name = slash ? slash + 1 : p;
-    if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
+    if (slash == p) strcpy(dir, "/");
+    else if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
     else strcpy(dir, ".");
     add_dir(dir);
-    snprintf(full, sizeof full, "%s/%s", dir, name);
+    snprintf(full, sizeof full, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", name);
     for (int i = 0; i < nfiles; i++)
         if (!strcmp(files[i], full)) { cur = i; return; }
     add_file(p);

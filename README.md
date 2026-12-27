@@ -1,31 +1,31 @@
-# basma — بسمة
+# Basma
 
-عارض صور خفيف بلغة C وSDL2: تعديل ألوان، تحسين تلقائي، قص، تغيير حجم، معالجة دفعية، صور مصغرة، EXIF، تراجع وإعادة.
+A lightweight image viewer written in C with SDL2: colour adjustments, auto enhance, crop, resize, batch processing, thumbnails, EXIF info and undo/redo.
 
-## البناء على Arch / Helwan
+## Build on Arch / Helwan Linux
 
     git clone https://github.com/helwan-apps/basma.git
-    cd basma
-    cd packaging
+    cd basma/packaging
     makepkg -si
 
-للتجربة من الكود المحلي مباشرة:
+To try the local source without packaging:
 
     make && ./basma photo.jpg
 
-## الاختصارات
+## Shortcuts
 
-| المفتاح | الوظيفة |
+| Key | Action |
 |---|---|
-| ← → | السابقة / التالية |
-| + - f 1 F11 | تكبير، تصغير، ملاءمة، الحجم الأصلي، ملء الشاشة |
-| a b c s g | تحسين تلقائي، سطوع، تباين، تشبع، جاما (Shift للتقليل) |
-| m i p 0 | أبيض وأسود، عكس، سيبيا، إلغاء التعديلات |
-| x t Enter | قص، تغيير النسبة، تطبيق |
-| r R h v | تدوير وقلب |
-| l k | تغيير الحجم، معالجة دفعية |
-| e d n | السلايدرز، المعلومات، الصور المصغرة |
-| Ctrl+Z / Ctrl+Y | تراجع / إعادة |
-| Ctrl+C / Ctrl+V | نسخ / لصق |
-| w o q | حفظ باسم، فتح، خروج |
-| Space [ ] | عرض شرائح وسرعته |
+| Left / Right | Previous / next image |
+| + - f 1 F11 | Zoom in, zoom out, fit, actual size, fullscreen |
+| a b c s g | Auto enhance, brightness, contrast, saturation, gamma (Shift to decrease) |
+| m i p 0 | Grayscale, invert, sepia, reset adjustments |
+| x t Enter | Crop, change ratio, apply |
+| r R h v | Rotate right / left, flip horizontal / vertical |
+| l k | Resize, batch process |
+| e d n | Sliders, image info, thumbnails |
+| Tab (hold) | Compare with original |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+C / Ctrl+V | Copy / paste |
+| w o q | Save as, open, quit |
+| Space [ ] | Slideshow, change its speed |

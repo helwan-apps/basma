@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +49,7 @@ static ExifData *webp_exif(FILE *f) {
 
 /* libexif reads JPEG only: PNG keeps the same data in an eXIf chunk */
 ExifData *load_exif(const char *path) {
+    if (is_heif(path)) return heif_exif(path);
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     unsigned char h[12];

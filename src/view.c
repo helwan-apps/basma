@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "app.h"
 
 #define CTRL 0x10000
@@ -121,7 +122,7 @@ void draw(void) {
     if (tex) {
         if (fit) { zoom = fminf(1.0f, fminf((float)W / orig->w, (float)view_h() / orig->h)); panx = pany = 0; }
         SDL_FRect r = img_rect();
-        checker(r, W, view_h());
+        if (transparent) checker(r, W, view_h());
         SDL_RenderCopyF(ren, shown_texture(), NULL, &r);
         char note[48] = "";
         if (skipped_files) snprintf(note, sizeof note, "  [skipped %d unreadable]", skipped_files);

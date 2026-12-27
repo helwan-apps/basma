@@ -1,8 +1,9 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* thumbnails, sliders, EXIF info and crop selection */
 #include "app.h"
 #define CACHE 128   /* more than fits across an 8K-wide strip */
 #define PW 260
-static struct { char *path; SDL_Texture *t; int w, h, fails; Uint32 retry_at; struct timespec mtime; off_t size; } cache[CACHE];
+static struct { char *path; SDL_Texture *t; int w, h, fails, holes; Uint32 retry_at; struct timespec mtime; off_t size; } cache[CACHE];
 static int next, drag = -1, drag_rev, selecting;
 static float ax, ay;
 static SDL_Rect sel;
@@ -26,12 +27,21 @@ static void fill(int x, int y, int w, int h, int r, int g, int b, int a) {
 
 /* light squares behind the picture, so transparent parts can be seen */
 void checker(SDL_FRect a, int w, int h) {
+    enum { T = 192 };   /* one tile of 16 x 16 squares, made once */
+    static SDL_Texture *tile;
+    if (!tile) {
+        static Uint32 px[T * T];
+        for (int i = 0; i < T * T; i++) px[i] = (i % T / 12 + i / T / 12) & 1 ? 0xFF969696u : 0xFFC8C8C8u;
+        tile = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, T, T);
+        if (!tile) return;
+        SDL_UpdateTexture(tile, NULL, px, T * 4);
+    }
     int x0 = SDL_max(0, (int)ceilf(a.x)), y0 = SDL_max(0, (int)ceilf(a.y));
     int x1 = SDL_min(w, (int)(a.x + a.w)), y1 = SDL_min(h, (int)(a.y + a.h));
-    for (int y = y0; y < y1; y = (y / 12 + 1) * 12)
-        for (int x = x0; x < x1; x = (x / 12 + 1) * 12) {
-            int g = (x / 12 + y / 12) & 1 ? 150 : 200;
-            fill(x, y, SDL_min(x1, (x / 12 + 1) * 12) - x, SDL_min(y1, (y / 12 + 1) * 12) - y, g, g, g, 255);
+    for (int y = y0; y < y1; y += T)
+        for (int x = x0; x < x1; x += T) {
+            SDL_Rect from = {0, 0, SDL_min(T, x1 - x), SDL_min(T, y1 - y)}, to = {x, y, from.w, from.h};
+            SDL_RenderCopy(ren, tile, &from, &to);
         }
 }
 
@@ -46,7 +56,8 @@ static int decode(void *unused) {
     if (d && d->data && d->size) l = IMG_Load_RW(SDL_RWFromMem(d->data, d->size), 1);
     if (d) exif_data_unref(d);
     int upright = !l;   /* load_image turns the picture itself */
-    if (!l) l = load_image(job.path);
+    if (!l && is_heif(job.path)) l = load_heif(job.path, 1);
+    if (!l) l = load_image(job.path, NULL);
     SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
     SDL_FreeSurface(l);
     if (s) {
@@ -83,7 +94,7 @@ static void collect(void) {
     if (i < CACHE && cache[i].size == job.size && cache[i].mtime.tv_sec == job.mtime.tv_sec &&
         cache[i].mtime.tv_nsec == job.mtime.tv_nsec) {
         cache[i].t = job.s ? SDL_CreateTextureFromSurface(ren, job.s) : NULL;
-        if (cache[i].t) { cache[i].w = job.s->w; cache[i].h = job.s->h; }
+        if (cache[i].t) { cache[i].w = job.s->w; cache[i].h = job.s->h; cache[i].holes = see_through(job.s); }
         else failed(i);
     }
     SDL_FreeSurface(job.s);
@@ -214,7 +225,7 @@ void overlays(void) {
             if (i == cur) fill(x, top, STRIP, STRIP, 43, 95, 217, 255);
             SDL_Rect r = {x + (STRIP - cache[c].w) / 2, top + (STRIP - cache[c].h) / 2, cache[c].w, cache[c].h};
             if (cache[c].t) {
-                checker((SDL_FRect){r.x, r.y, r.w, r.h}, W, H);
+                if (cache[c].holes) checker((SDL_FRect){r.x, r.y, r.w, r.h}, W, H);
                 SDL_RenderCopy(ren, cache[c].t, NULL, &r);
             }
             else fill(x + 8, top + 8, STRIP - 16, STRIP - 16, 90, 90, 100, 255);

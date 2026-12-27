@@ -32,3 +32,7 @@ To try the local source without packaging:
 | Space [ ] | Slideshow, change its speed |
 | F1 | Help |
 | Esc | Close the open panel or mode, then quit |
+
+## License
+
+Basma is free software under the GNU General Public License, version 3 or (at your option) any later version (GPL-3.0-or-later). See [LICENSE](LICENSE).

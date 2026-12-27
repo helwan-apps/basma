@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* GIF and WebP animation: plays while the picture is unedited */
 #include "app.h"
 
@@ -9,11 +10,11 @@ int animated(void) { return an != NULL; }
 
 static Uint32 delay(int i) { return an->delays[i] > 10 ? (Uint32)an->delays[i] : 100; }
 
-void anim_load(const char *path) {
+void anim_load(const char *path, IMG_Animation *ready) {
     if (an) IMG_FreeAnimation(an);
-    an = NULL;
-    if (!has_ext(path, ".gif") && !has_ext(path, ".webp")) return;
-    an = IMG_LoadAnimation(path);
+    an = ready;
+    if (!an && !has_ext(path, ".gif") && !has_ext(path, ".webp")) return;
+    if (!an) an = IMG_LoadAnimation(path);
     if (an && an->count < 2) { IMG_FreeAnimation(an); an = NULL; }
     if (!an) return;
     int o = orientation(path);
@@ -24,6 +25,7 @@ void anim_load(const char *path) {
         SDL_FreeSurface(an->frames[i]);
         an->frames[i] = orient_by(f, o);
     }
+    transparent = 1;   /* a later frame may have holes */
     frame = 0;
     due = SDL_GetTicks() + delay(0);
 }

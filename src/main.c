@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <signal.h>
 #include <unistd.h>
 #include "app.h"
@@ -41,7 +42,9 @@ static void trash(void) {
     if (!orig || !nfiles) return;
     if (batch_running()) { error("Delete", "Wait for the batch to finish, or cancel it with Esc"); return; }
     if (!strcmp(files[cur], pasted)) { error("Delete", "A pasted picture is not a file yet"); return; }
-    if (!confirm("Move to trash?", files[cur], "Move to trash")) return;
+    char msg[4300];
+    snprintf(msg, sizeof msg, "%s%s", files[cur], dirty() ? "\n\nYour unsaved changes to this picture will be lost." : "");
+    if (!confirm("Move to trash?", msg, "Move to trash")) return;
     char *argv[] = {"gio", "trash", "--", files[cur], NULL};
     if (!run(argv)) { error("Delete failed", "Could not move the file to the trash (needs gio from glib2)"); return; }
     preload_stop();

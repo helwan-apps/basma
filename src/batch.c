@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* batch processing on its own thread, so the window stays usable */
 #include <errno.h>
 #include <unistd.h>
@@ -41,7 +42,7 @@ static int is_animation(const char *path) {
 /* 1 saved, 0 this image failed, -1 writing failed */
 static int one(const char *path) {
     char out[8300];
-    SDL_Surface *s = load_image(path);
+    SDL_Surface *s = load_image(path, NULL);
     if (!s) return 0;
     /* the same mirroring and rotation as on screen */
     int turns = job.orient & 3;

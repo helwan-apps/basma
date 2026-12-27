@@ -4,13 +4,11 @@ pkgrel=1
 pkgdesc="Image viewer with adjustments, crop and batch processing (بسمة)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/helwan-apps/basma"
-license=('custom')
-depends=('sdl2' 'sdl2_image' 'sdl2_ttf' 'libexif' 'fontconfig' 'ttf-font' 'zenity' 'glib2' 'hicolor-icon-theme')
+license=('GPL-3.0-or-later')
+depends=('sdl2' 'sdl2_image' 'sdl2_ttf' 'libexif' 'libheif' 'librsvg' 'fontconfig' 'ttf-font' 'zenity' 'glib2' 'hicolor-icon-theme')
 makedepends=('git' 'pkgconf')
-optdepends=('libheif: HEIC and AVIF images'
-            'wl-clipboard: copy/paste on Wayland'
+optdepends=('wl-clipboard: copy/paste on Wayland'
             'xclip: copy/paste on X11'
-            'librsvg: SVG window icon'
             'libwebp: WebP images'
             'libtiff: TIFF images')
 source=("$pkgname::git+$url.git")

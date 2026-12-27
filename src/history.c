@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "app.h"
 #define MAX_STEPS 64
 #define LIMIT ((size_t)512 << 20)   /* undo/redo snapshots only, not the whole program */

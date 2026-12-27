@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "app.h"
 
 typedef struct { SDL_Surface *src, *dst; const Adjust *a; const Uint8 *lut; int from, to; } Band;

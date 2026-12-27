@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef APP_H
 #define APP_H
 #include <SDL2/SDL.h>
@@ -43,17 +44,23 @@ extern char *folder, pasted[4096];
 extern int orient, quick, help, strip_off, slide;   /* orient: rotations | mirrored << 2 */
 void preview_changed(void);
 SDL_Texture *shown_texture(void);
-void anim_load(const char *path);
+void anim_load(const char *path, IMG_Animation *ready);
 int anim_tick(void);   /* ms until the next frame, -1 if not animating */
 int animated(void);
 int has_ext(const char *path, const char *ext);
 ExifData *load_exif(const char *path);
 int orientation(const char *path);
 SDL_Surface *orient_by(SDL_Surface *s, int o);
-SDL_Surface *load_image(const char *path);
+SDL_Surface *load_image(const char *path, IMG_Animation **anim);
+int is_heif(const char *p);
+SDL_Surface *load_heif(const char *path, int small);
+SDL_Surface *load_svg(const char *path);
+ExifData *heif_exif(const char *path);
+int see_through(const SDL_Surface *s);
+extern int transparent;
 int run(char *const argv[]);
 void preload_start(const char *path);
-SDL_Surface *preload_take(const char *path);
+SDL_Surface *preload_take(const char *path, IMG_Animation **anim);
 void preload_stop(void);
 void close_image(void);
 void checker(SDL_FRect a, int w, int h);

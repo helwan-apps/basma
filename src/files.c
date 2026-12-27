@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <ctype.h>
 #include "app.h"
 char *folder;   /* the folder the list came from, NULL for a hand-picked list */

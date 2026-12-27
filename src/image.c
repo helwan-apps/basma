@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "app.h"
 
 static int stale;
@@ -83,12 +84,24 @@ int preview_make(SDL_Surface *src, Preview *p) {
     return 1;
 }
 
+int transparent;
+
+int see_through(const SDL_Surface *s) {
+    for (int y = 0; y < s->h; y++) {
+        const Uint32 *p = (const Uint32 *)((const Uint8 *)s->pixels + y * s->pitch);
+        for (int x = 0; x < s->w; x++)
+            if (p[x] >> 24 != 255) return 1;
+    }
+    return 0;
+}
+
 void preview_use(Preview *p) {
     cropping = 0;   /* a selection belongs to the previous pixels */
     SDL_DestroyTexture(tex);
     SDL_FreeSurface(prev);
     SDL_FreeSurface(work);
     tex = p->tex; prev = p->prev; work = p->work;
+    transparent = see_through(prev);
     preview_changed();
 }
 
@@ -116,6 +129,7 @@ SDL_Surface *take(SDL_Surface *old, SDL_Surface *next) {
 }
 
 int orientation(const char *path) {
+    if (is_heif(path)) return 1;   /* libheif has already turned the picture */
     ExifData *d = load_exif(path);
     if (!d) return 1;
     ExifEntry *e = exif_content_get_entry(d->ifd[EXIF_IFD_0], EXIF_TAG_ORIENTATION);
@@ -153,11 +167,12 @@ int gen, skipped_files;
 int load(int i) {
     if (!nfiles) return 0;
     i = (i % nfiles + nfiles) % nfiles;
-    SDL_Surface *s = preload_take(files[i]);
-    if (!s) s = load_image(files[i]);
+    IMG_Animation *a;
+    SDL_Surface *s = preload_take(files[i], &a);
+    if (!s) s = load_image(files[i], &a);
     if (!s) return 0;   /* nothing has been released yet */
     Preview p;
-    if (!preview_make(s, &p)) { SDL_FreeSurface(s); return 0; }
+    if (!preview_make(s, &p)) { SDL_FreeSurface(s); if (a) IMG_FreeAnimation(a); return 0; }
     cur = i;
     skipped_files = 0;
     SDL_FreeSurface(orig);
@@ -169,14 +184,14 @@ int load(int i) {
     strip_off = 0;
     fit = 1; panx = pany = 0;
     preview_use(&p);
-    anim_load(files[i]);
+    anim_load(files[i], a);
     return 1;
 }
 
 /* nothing left to show */
 void close_image(void) {
     cur = 0;
-    anim_load("");
+    anim_load("", NULL);
     history_clear();
     preview_changed();
     SDL_DestroyTexture(tex);

@@ -1,14 +1,41 @@
 #include <unistd.h>
+#include <errno.h>
+#include <unistd.h>
+#include <poll.h>
 #include "app.h"
 
+/* waits for the dialog while the window keeps repainting */
 int ask(const char *cmd, char *out, int size) {
     FILE *p = popen(cmd, "r");
     if (!p) return 0;
+    struct pollfd pf = {fileno(p), POLLIN, 0};
+    size_t n = 0;
+    int cut = 0, quit = 0;
     /* read everything: a path may contain newlines, only the last one is zenity's */
-    size_t n = fread(out, 1, size - 1, p);
+    for (;;) {
+        int ready = poll(&pf, 1, 30);
+        if (ready > 0) {
+            char buf[512];
+            ssize_t got = read(pf.fd, buf, sizeof buf);
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) break;
+            size_t room = size - 1 - n, take = (size_t)got < room ? (size_t)got : room;
+            memcpy(out + n, buf, take);
+            n += take;
+            if (take < (size_t)got) cut = 1;
+            continue;
+        }
+        if (ready < 0 && errno != EINTR) break;
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) quit = 1;
+            if (e.type == SDL_DROPFILE) SDL_free(e.drop.file);
+        }
+        draw();
+    }
     out[n] = 0;
-    int cut = fgetc(p) != EOF;
     int rc = pclose(p);
+    if (quit) SDL_PushEvent(&(SDL_Event){.type = SDL_QUIT});
     if (cut || !n || out[n - 1] != '\n') return 0;   /* too long: never use a cut path */
     out[n - 1] = 0;
     return !rc && *out;
@@ -44,7 +71,7 @@ SDL_Surface *scaled(SDL_Surface *s, int w, int h) {
 }
 
 /* "W|H": one empty field keeps the aspect ratio; both empty keeps the size */
-static int ask_size(int *w, int *h) {
+int ask_size(int *w, int *h) {
     char out[64];
     if (!ask("zenity --forms --title=Resize --text='Leave one side empty to keep aspect ratio' "
              "--add-entry=Width --add-entry=Height", out, sizeof out)) return 0;
@@ -55,7 +82,7 @@ static int ask_size(int *w, int *h) {
 }
 
 /* turns the request into the exact output size, then checks the limits */
-static int final_size(const SDL_Surface *s, int *w, int *h) {
+int final_size(const SDL_Surface *s, int *w, int *h) {
     double fw = *w, fh = *h;
     if (!*w && !*h) { fw = s->w; fh = s->h; }
     else if (!*w) fw = SDL_max(1.0, floor((double)s->w * *h / s->h));
@@ -71,52 +98,6 @@ void resize_dialog(void) {
     if (!orig || !ask_size(&w, &h) || (!w && !h)) return;
     if (!final_size(orig, &w, &h)) { error("Resize", "Result is too large (max 20000 px per side, 100 MP)"); return; }
     commit(scaled(orig, w, h));
-}
-
-/* applies colour sliders, crop ratio (centred) and size to every listed image */
-void batch(void) {
-    char dir[4096], out[8300];
-    int w = 0, h = 0, done = 0, failed = 0;
-    if (!nfiles || !ask("zenity --file-selection --directory --title='Batch output folder'", dir, sizeof dir)) return;
-    if (!ask_size(&w, &h)) return;
-    static const float ratios[] = {0, 1, 16.0f / 9, 4.0f / 3};
-    for (int i = 0; i < nfiles; i++) {
-        SDL_Surface *l = IMG_Load(files[i]);
-        SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
-        SDL_FreeSurface(l);
-        if (!s) { failed++; continue; }
-        s = oriented(s, files[i]);
-        float k = ratios[ratio];
-        if (k > 0) {
-            int cw = SDL_min(s->w, (int)(s->h * k)), ch = SDL_min(s->h, (int)(s->w / k));
-            SDL_Surface *c = cropped(s, (SDL_Rect){(s->w - cw) / 2, (s->h - ch) / 2, SDL_max(1, cw), SDL_max(1, ch)});
-            SDL_FreeSurface(s);
-            if (!(s = c)) { failed++; continue; }
-        }
-        if (w || h) {
-            int ow = w, oh = h;
-            SDL_Surface *r2 = final_size(s, &ow, &oh) ? scaled(s, ow, oh) : NULL;
-            SDL_FreeSurface(s);
-            if (!(s = r2)) { failed++; continue; }
-        }
-        apply(s, s, &adj);
-        const char *name = strrchr(files[i], '/');
-        name = name ? name + 1 : files[i];
-        const char *dot = strrchr(name, '.');
-        int len = dot ? (int)(dot - name) : (int)strlen(name);
-        int jpg = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
-        int n = 0, r;
-        if (strlen(dir) + len + 16 >= sizeof out) { failed++; SDL_FreeSurface(s); continue; }
-        do {
-            if (n) snprintf(out, sizeof out, "%s/%.*s_%d.%s", dir, len, name, n, jpg ? "jpg" : "png");
-            else snprintf(out, sizeof out, "%s/%.*s.%s", dir, len, name, jpg ? "jpg" : "png");
-        } while ((r = write_new(s, out, jpg)) < 0 && ++n < 10000);
-        if (r == 1) done++;
-        else failed++;
-        SDL_FreeSurface(s);
-    }
-    snprintf(out, sizeof out, "Saved: %d\nFailed: %d", done, failed);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Batch", out, win);
 }
 
 void settings(int save) {

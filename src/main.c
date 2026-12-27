@@ -1,3 +1,5 @@
+#include <signal.h>
+#include <unistd.h>
 #include "app.h"
 char **files;
 int nfiles, cur, fit = 1, compare, maxtex = 4096;
@@ -9,14 +11,15 @@ Adjust adj;
 float zoom = 1, panx, pany;
 int thumbs = 1, sliders, info, cropping, ratio, slide_secs = 3, quality = 92;
 TTF_Font *font;
-static int running = 1, slide;
+int slide;
+static int running = 1;
 static Uint32 last;
 
 int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static void open_dialog(void) {
     char f[4096];
-    if (ask("zenity --file-selection --title=Open", f, sizeof f) && leave_ok()) open_checked(f, 0);
+    if (ask("zenity --file-selection --title=Open", f, sizeof f) && leave_ok()) open_checked(f);
 }
 
 static void color(int *v, int step, int lo, int hi, int repeat) {
@@ -29,7 +32,20 @@ static void color(int *v, int step, int lo, int hi, int repeat) {
         owner = v;
     }
     *v = clampi(*v + step, lo, hi);
+    if (repeat) quick = 1;   /* rough picture until the key is released */
     update_texture();
+}
+
+/* Esc leaves one mode at a time, and quits only when none is open */
+static void escape(void) {
+    int full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+    if (menu_open) menu_open = 0;
+    else if (batch_running()) batch_cancel();
+    else if (cropping) cropping = 0;
+    else if (slide) slide = 0;
+    else if (full) SDL_SetWindowFullscreen(win, 0);
+    else if (sliders || info) sliders = info = 0;
+    else running = !leave_ok();
 }
 
 /* keys that keep acting while held; toggles and dialogs act once per press */
@@ -59,6 +75,7 @@ static void auto_fix(void) {
 
 static void act(int key, SDL_Keymod mod, int repeat) {
     if (repeat && !repeats(key)) return;
+    if (help) { help = 0; return; }
     int shift = mod & KMOD_SHIFT, delta = shift ? -5 : 5;
     if (mod & KMOD_CTRL) {
         if (key == SDL_SCANCODE_C) clip_copy();
@@ -69,9 +86,8 @@ static void act(int key, SDL_Keymod mod, int repeat) {
         else if (key == SDL_SCANCODE_O) open_dialog();
         return;
     }
-    if (menu_open && key == SDL_SCANCODE_ESCAPE) { menu_open = 0; return; }
+    if (key == SDL_SCANCODE_ESCAPE) { escape(); return; }
     if (cropping && key == SDL_SCANCODE_RETURN) { crop_apply(); return; }
-    if (cropping && key == SDL_SCANCODE_ESCAPE) { cropping = 0; return; }
     switch (key) {
     case SDL_SCANCODE_X: cropping = !cropping && orig; break;
     case SDL_SCANCODE_T: ratio = (ratio + 1) % 4; break;
@@ -109,11 +125,35 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_F11:
         SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
         break;
-    case SDL_SCANCODE_Q: case SDL_SCANCODE_ESCAPE: running = !leave_ok(); break;
+    case SDL_SCANCODE_F1: help = 1; break;
+    case SDL_SCANCODE_Q: running = !leave_ok(); break;
     }
 }
 
+/* kill, Ctrl+C and logout end the program at once: no question that nobody answers */
+static void stop_now(int sig) {
+    if (*pasted) unlink(pasted);
+    _exit(128 + sig);
+}
+
+static void load_icon(void) {
+    char path[4096];
+    char *base = SDL_GetBasePath();   /* works for any install prefix */
+    SDL_Surface *icon = NULL;
+    const char *at[] = {"../share/icons/hicolor/scalable/apps/basma.svg", "data/basma.svg"};
+    for (int i = 0; base && !icon && i < 2; i++) {
+        snprintf(path, sizeof path, "%s%s", base, at[i]);
+        icon = IMG_Load(path);
+    }
+    SDL_free(base);
+    if (icon) { SDL_SetWindowIcon(win, icon); SDL_FreeSurface(icon); }
+}
+
 int main(int argc, char **argv) {
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    signal(SIGTERM, stop_now);
+    signal(SIGINT, stop_now);
+    signal(SIGHUP, stop_now);
     /* app id must match basma.desktop so the taskbar shows the icon */
     setenv("SDL_VIDEO_WAYLAND_WMCLASS", "basma", 0);
     setenv("SDL_VIDEO_X11_WMCLASS", "basma", 0);
@@ -123,9 +163,7 @@ int main(int argc, char **argv) {
     win = SDL_CreateWindow("basma", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1000, 700, SDL_WINDOW_RESIZABLE);
     ren = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
     if (!ren) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-    SDL_Surface *icon = IMG_Load("/usr/share/icons/hicolor/scalable/apps/basma.svg");
-    if (!icon) icon = IMG_Load("data/basma.svg");
-    if (icon) { SDL_SetWindowIcon(win, icon); SDL_FreeSurface(icon); }
+    load_icon();
     SDL_RendererInfo info;
     if (!SDL_GetRendererInfo(ren, &info) && info.max_texture_width > 0)
         maxtex = SDL_min(8192, SDL_min(info.max_texture_width, info.max_texture_height));
@@ -133,7 +171,7 @@ int main(int argc, char **argv) {
     ui_init();
     settings(0);
 
-    if (argc == 2) open_checked(argv[1], 0);
+    if (argc == 2) open_checked(argv[1]);
     else {
         /* with no arguments, a folder without images is not an error */
         if (argc < 2) open_path(".");
@@ -147,7 +185,10 @@ int main(int argc, char **argv) {
     int panning = 0;   /* only a drag that starts on the image moves it */
     while (running) {
         draw();
-        int got = SDL_WaitEventTimeout(&e, slide ? 100 : 1000);
+        int wait = slide || batch_running() ? 100 : 1000, frame = anim_tick();
+        if (frame >= 0 && frame < wait) wait = SDL_max(1, frame);
+        int got = SDL_WaitEventTimeout(&e, wait);
+        batch_poll();
         /* checked even while events keep coming, or mouse movement stalls the show */
         if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) {
             if (dirty()) slide = 0;
@@ -157,28 +198,34 @@ int main(int argc, char **argv) {
         if (!got) continue;
         do {
         if (e.type == SDL_QUIT) running = !leave_ok();
-        else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { compare = 0; update_texture(); }
+        else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { compare = 0; quick = 0; update_texture(); }
+        else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) rescan();
         else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { panning = 0; mouse(&e); }
+        else if (e.type == SDL_MOUSEBUTTONDOWN && help) help = 0;
         else if (mouse(&e)) continue;
-        else if (e.type == SDL_DROPFILE) { if (leave_ok()) open_checked(e.drop.file, 0); SDL_free(e.drop.file); }
+        else if (e.type == SDL_DROPFILE) { if (leave_ok()) open_checked(e.drop.file); SDL_free(e.drop.file); }
         else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
             int menu = menu_open;
             int key = toolbar_hit(e.button.x, e.button.y);
             panning = !key && !menu && e.button.y < view_h();
-            if (key) act(key, KMOD_NONE, 0);
+            if (key) act(key & 0xFFFF, key & 0x10000 ? KMOD_CTRL : KMOD_NONE, 0);
         } else if (e.type == SDL_MOUSEWHEEL) {
             if (menu_open) { menu_scroll_by(-e.wheel.y); continue; }
             int mx, my, W, H;
             SDL_GetMouseState(&mx, &my);
             SDL_GetRendererOutputSize(ren, &W, &H);
+            if (thumbs_on() && my >= view_h() && my < H - BAR) { thumb_scroll(e.wheel.y > 0 ? -3 : 3); continue; }
             zoom_at(e.wheel.y > 0 ? 1.15f : 1 / 1.15f, mx - W / 2.0f, my - view_h() / 2.0f);
         } else if (e.type == SDL_MOUSEMOTION && (e.motion.state & SDL_BUTTON_LMASK) && panning) {
             panx += e.motion.xrel; pany += e.motion.yrel; fit = 0;
         } else if (e.type == SDL_KEYDOWN) act(e.key.keysym.scancode, e.key.keysym.mod, e.key.repeat);
         else if (e.type == SDL_KEYUP && e.key.keysym.scancode == SDL_SCANCODE_TAB) { compare = 0; update_texture(); }
+        else if (e.type == SDL_KEYUP && quick) { quick = 0; update_texture(); }
         } while (running && SDL_PollEvent(&e));   /* drain, then redraw once */
     }
     settings(1);
+    batch_cancel();
+    batch_stop();
     thumbs_stop();
     SDL_Quit();
     return 0;

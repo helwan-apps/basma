@@ -1,15 +1,47 @@
 #include "app.h"
 
 static int stale;
+int orient, quick;
+static SDL_Surface *qprev, *qwork;
+static SDL_Texture *qtex;
+static int use_quick;
+#define QUICK 1600   /* longest side of the image shown while a value is changing */
 
 /* many changes before a redraw cost one recalculation */
 void update_texture(void) { stale = 1; }
 
+/* the shown pixels changed: the small copy is out of date */
+void preview_changed(void) {
+    SDL_DestroyTexture(qtex);
+    SDL_FreeSurface(qprev);
+    SDL_FreeSurface(qwork);
+    qtex = NULL; qprev = qwork = NULL;
+    use_quick = 0;
+    stale = 1;
+}
+
+static int make_quick(void) {
+    if (qtex) return 1;
+    int big = SDL_max(prev->w, prev->h);
+    if (big <= QUICK) return 0;
+    int w = SDL_max(1, (int)((double)prev->w * QUICK / big)), h = SDL_max(1, (int)((double)prev->h * QUICK / big));
+    qprev = scaled(prev, w, h);
+    qwork = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+    qtex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!qprev || !qwork || !qtex) { preview_changed(); return 0; }
+    SDL_SetTextureBlendMode(qtex, SDL_BLENDMODE_BLEND);
+    return 1;
+}
+
+SDL_Texture *shown_texture(void) { return use_quick ? qtex : tex; }
+
 void flush_texture(void) {
     if (!stale) return;
+    if (!tex) { stale = 0; return; }
+    use_quick = quick && !compare && make_quick();
     stale = 0;
-    if (!tex) return;
     if (compare) SDL_UpdateTexture(tex, NULL, prev->pixels, prev->pitch);
+    else if (use_quick) { apply(qprev, qwork, &adj); SDL_UpdateTexture(qtex, NULL, qwork->pixels, qwork->pitch); }
     else { apply(prev, work, &adj); SDL_UpdateTexture(tex, NULL, work->pixels, work->pitch); }
 }
 
@@ -43,7 +75,7 @@ void preview_use(Preview *p) {
     SDL_FreeSurface(prev);
     SDL_FreeSurface(work);
     tex = p->tex; prev = p->prev; work = p->work;
-    update_texture();
+    preview_changed();
 }
 
 /* op: 0 = right, 1 = left, 2 = mirror, 3 = flip vertical. Frees s on success. */
@@ -87,7 +119,13 @@ SDL_Surface *oriented(SDL_Surface *s, const char *path) {
 }
 
 void transform(int op) {
-    if (orig) commit(rotated(orig, op));
+    if (!orig) return;
+    int r = orient & 3, m = orient >> 2;
+    if (!commit(rotated(orig, op))) return;
+    if (op == 0) r = (r + 1) % 4;
+    else if (op == 1) r = (r + 3) % 4;
+    else { r = ((op == 2 ? 4 : 6) - r) % 4; m ^= 1; }
+    orient = r | m << 2;
 }
 
 int gen;
@@ -108,15 +146,20 @@ int load(int i) {
     history_clear();
     gen++;
     adj = (Adjust){0};
+    orient = 0;
+    strip_off = 0;
     fit = 1; panx = pany = 0;
     preview_use(&p);
+    anim_load(files[i]);
     return 1;
 }
 
 /* next or previous image, skipping files that do not open */
 void step(int d) {
+    rescan();
+    if (nfiles < 2) return;
     int skipped = 0;
-    for (int k = 1; k <= nfiles; k++) {
+    for (int k = 1; k < nfiles; k++) {
         if (load(cur + d * k)) break;
         skipped++;
     }
@@ -128,13 +171,13 @@ void step(int d) {
 }
 
 /* the old list comes back if nothing in the new one opens */
-int open_checked(const char *path, int single) {
-    char **old = files;
+int open_checked(const char *path) {
+    char **old = files, *old_folder = folder;
     int n = nfiles, c = cur;
     files = NULL;
+    folder = NULL;
     nfiles = cur = 0;
-    if (single) add_file(path);
-    else open_path(path);
+    open_path(path);
     int ok = load(cur);
     struct stat st;
     if (!ok && !stat(path, &st) && S_ISDIR(st.st_mode))
@@ -142,8 +185,9 @@ int open_checked(const char *path, int single) {
     char **drop = ok ? old : files;
     for (int i = 0; i < (ok ? n : nfiles); i++) SDL_free(drop[i]);
     free(drop);
+    SDL_free(ok ? old_folder : folder);
     if (!ok) {
-        files = old; nfiles = n; cur = c;
+        files = old; nfiles = n; cur = c; folder = old_folder;
         error("Cannot open image", path);
     }
     return ok;

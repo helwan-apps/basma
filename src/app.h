@@ -36,9 +36,19 @@ int history_rev(void);
 void transform(int op);
 int load(int i);   /* 0: failed, current image untouched */
 void step(int d);
-int open_checked(const char *path, int single);
+int open_checked(const char *path);
+void rescan(void);   /* picks up files added to or removed from the folder */
+void sort_files(void);
+extern char *folder, pasted[4096];
+extern int orient, quick, help, strip_off, slide;   /* orient: rotations | mirrored << 2 */
+void preview_changed(void);
+SDL_Texture *shown_texture(void);
+void anim_load(const char *path);
+int anim_tick(void);   /* ms until the next frame, -1 if not animating */
+int animated(void);
+int has_ext(const char *path, const char *ext);
 int history_push(void);   /* 0: do not apply the change */
-void commit(SDL_Surface *n);   /* takes a finished result, NULL = failed */
+int commit(SDL_Surface *n);   /* takes a finished result, NULL = failed */
 SDL_Surface *take(SDL_Surface *old, SDL_Surface *next);
 int history_push_adj(void);
 void flush_texture(void);
@@ -48,7 +58,7 @@ int dirty(void);
 int leave_ok(void);
 void mark_saved(int saved);
 void menu_scroll_by(int d);
-int write_new(SDL_Surface *s, const char *path, int jpg);   /* 1 ok, 0 error, -1 exists */
+int write_new(SDL_Surface *s, const char *path, int jpg, const char *meta);   /* 1 ok, 0 error, -1 exists */
 void history_step(int redo);
 void history_clear(void);
 void save_as(void);
@@ -71,6 +81,16 @@ int ask(const char *cmd, char *out, int size);
 void crop_apply(void);
 void resize_dialog(void);
 void batch(void);
+int batch_running(void);
+void batch_cancel(void);
+void batch_stop(void);
+void batch_poll(void);
+void batch_progress(int *done, int *total);
+int ask_size(int *w, int *h);
+int final_size(const SDL_Surface *s, int *w, int *h);
+int confirm(const char *title, const char *msg, const char *yes);
+int thumb_first(int W);
+void thumb_scroll(int d);
 void overlays(void);
 void thumbs_stop(void);
 int mouse(const SDL_Event *e);

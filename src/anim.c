@@ -1,0 +1,39 @@
+/* GIF and WebP animation: plays while the picture is unedited */
+#include "app.h"
+
+static IMG_Animation *an;
+static int frame;
+static Uint32 due;
+
+int animated(void) { return an != NULL; }
+
+static Uint32 delay(int i) { return an->delays[i] > 10 ? (Uint32)an->delays[i] : 100; }
+
+void anim_load(const char *path) {
+    if (an) IMG_FreeAnimation(an);
+    an = NULL;
+    if (!has_ext(path, ".gif") && !has_ext(path, ".webp")) return;
+    an = IMG_LoadAnimation(path);
+    if (an && an->count < 2) { IMG_FreeAnimation(an); an = NULL; }
+    if (!an) return;
+    frame = 0;
+    due = SDL_GetTicks() + delay(0);
+}
+
+/* an edit freezes the frame on screen: that frame is what gets edited */
+int anim_tick(void) {
+    if (!an || !orig || dirty() || cropping || compare || orient || orig->w != an->w || orig->h != an->h) return -1;
+    Uint32 now = SDL_GetTicks();
+    if (!SDL_TICKS_PASSED(now, due)) return (int)(due - now);
+    frame = (frame + 1) % an->count;
+    due = now + delay(frame);
+    SDL_Surface *s = SDL_ConvertSurfaceFormat(an->frames[frame], SDL_PIXELFORMAT_ARGB8888, 0);
+    if (s) {
+        SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
+        SDL_FreeSurface(orig);
+        orig = s;
+        SDL_BlitScaled(s, NULL, prev, NULL);
+        preview_changed();
+    }
+    return (int)delay(frame);
+}

@@ -114,7 +114,15 @@ static int thumb(const char *path) {
     return i;
 }
 
-static int first_thumb(int W) { return clampi(cur - W / STRIP / 2, 0, SDL_max(0, nfiles - W / STRIP)); }
+int strip_off, help;   /* strip_off: thumbnails scrolled away from the current one */
+int thumb_first(int W) { return clampi(cur - W / STRIP / 2 + strip_off, 0, SDL_max(0, nfiles - W / STRIP)); }
+
+void thumb_scroll(int d) {
+    int W, H;
+    SDL_GetRendererOutputSize(ren, &W, &H);
+    int first = clampi(thumb_first(W) + d, 0, SDL_max(0, nfiles - W / STRIP));
+    strip_off = first - (cur - W / STRIP / 2);
+}
 
 static char lines[12][220];
 static int nlines, info_gen = -1;
@@ -147,6 +155,7 @@ static void read_info(void) {
     info_gen = gen;
 }
 
+static void help_panel(int W);
 static int *values[] = {&adj.bright, &adj.contrast, &adj.sat, &adj.gamma};
 static const char *names[] = {"Brightness", "Contrast", "Saturation", "Gamma"};
 static const int lo[] = {-100, -90, -100, -80}, hi[] = {100, 200, 200, 200};
@@ -185,7 +194,7 @@ void overlays(void) {
         }
     }
     if (thumbs_on()) {
-        int top = H - BAR - STRIP, first = first_thumb(W);
+        int top = H - BAR - STRIP, first = thumb_first(W);
         fill(0, top, W, STRIP, 16, 16, 20, 255);
         collect();
         for (int i = first, x = 0; i < nfiles && x < W; i++, x += STRIP) {
@@ -196,9 +205,43 @@ void overlays(void) {
             else fill(x + 8, top + 8, STRIP - 16, STRIP - 16, 90, 90, 100, 255);
         }
     }
+    if (batch_running()) {
+        int at, total;
+        batch_progress(&at, &total);
+        int y = view_h() - 34;
+        fill(0, y, W, 34, 0, 0, 0, 210);
+        fill(0, y + 30, total ? W * at / total : 0, 4, 255, 212, 92, 255);
+        snprintf(s, sizeof s, "Batch: image %d of %d  |  Esc: cancel", at + 1, total);
+        text(s, 10, y + 7);
+    }
+    if (help) help_panel(W);
+}
+
+static void help_panel(int W) {
+    static const char *h[] = {
+        "Left / Right: previous / next      F11: fullscreen",
+        "+  -  wheel: zoom      F: fit      1: actual size",
+        "A: auto enhance      0: reset colours",
+        "B C S G: brightness, contrast, saturation, gamma",
+        "   (hold Shift to decrease)",
+        "M: grayscale      P: sepia      I: invert",
+        "R / Shift+R: rotate      H / V: flip",
+        "X: crop      T: ratio      Enter: apply",
+        "L: resize      K: batch      W: save as      O: open",
+        "E: sliders      D: info      N: thumbnails",
+        "Tab (hold): compare with original",
+        "Ctrl+Z / Ctrl+Y: undo / redo",
+        "Ctrl+C / Ctrl+V: copy / paste",
+        "Space: slideshow      [ ]: its speed",
+        "Esc: close panel or mode, then quit      Q: quit",
+        "F1: this help (any key or click closes it)"};
+    int n = sizeof h / sizeof *h, w = SDL_min(W, 430);
+    fill((W - w) / 2, 10, w, n * 20 + 16, 0, 0, 0, 225);
+    for (int i = 0; i < n; i++) text(h[i], (W - w) / 2 + 12, 18 + i * 20);
 }
 
 static void slide_to(int x, int W) {
+    quick = 1;
     float k = fminf(1, fmaxf(0, (x - (W - PW + 12)) / 200.0f));
     *values[drag] = lo[drag] + (int)lroundf(k * (hi[drag] - lo[drag]));
     update_texture();
@@ -230,10 +273,12 @@ void crop_apply(void) {
 int mouse(const SDL_Event *e) {
     int W, H;
     SDL_GetRendererOutputSize(ren, &W, &H);
-    if (e->type == SDL_MOUSEBUTTONUP && (drag >= 0 || selecting)) { drag = -1; selecting = 0; return 1; }
+    if (e->type == SDL_MOUSEBUTTONUP && (drag >= 0 || selecting)) {
+        drag = -1; selecting = 0; quick = 0; update_texture(); return 1;
+    }
     if (e->type == SDL_MOUSEMOTION) {
         /* a load, save or undo ended the undo step this drag belongs to */
-        if (drag >= 0 && (!dirty() || drag_rev != history_rev())) drag = -1;
+        if (drag >= 0 && (!dirty() || drag_rev != history_rev())) { drag = -1; quick = 0; update_texture(); }
         if (drag >= 0) { slide_to(e->motion.x, W); return 1; }
         if (selecting && orig) { select_to(e->motion.x, e->motion.y); return 1; }
         return 0;
@@ -243,7 +288,7 @@ int mouse(const SDL_Event *e) {
     if (menu_open) return 0;   /* the More menu gets the click first */
     if (y >= H - BAR) return 0;   /* toolbar */
     if (thumbs_on() && y >= view_h()) {
-        int i = first_thumb(W) + x / STRIP;
+        int i = thumb_first(W) + x / STRIP;
         if (i < nfiles && i != cur && leave_ok() && !load(i)) error("Cannot open image", files[i]);
         return 1;
     }

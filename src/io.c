@@ -8,19 +8,142 @@ void error(const char *title, const char *msg) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, msg, win);
 }
 
-static int write_fd(SDL_Surface *s, int fd, int jpg) {
+int confirm(const char *title, const char *msg, const char *yes) {
+    const SDL_MessageBoxButtonData b[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+        {0, 1, yes}};
+    const SDL_MessageBoxData d = {SDL_MESSAGEBOX_WARNING, win, title, msg, 2, b, NULL};
+    int hit = 0;
+    return !SDL_ShowMessageBox(&d, &hit) && hit == 1;
+}
+
+int has_ext(const char *path, const char *ext) {
+    const char *d = strrchr(path, '.');
+    return d && !strcasecmp(d, ext);
+}
+
+/* the camera data of meta, made to match the new pixels; NULL if it has none */
+static unsigned char *exif_block(const char *meta, int w, int h, unsigned *len) {
+    ExifData *d = meta ? exif_data_new_from_file(meta) : NULL;
+    if (!d) return NULL;
+    unsigned char *out = NULL;
+    *len = 0;
+    if (d->ifd[EXIF_IFD_0]->count || d->ifd[EXIF_IFD_EXIF]->count || d->ifd[EXIF_IFD_GPS]->count) {
+        ExifByteOrder o = exif_data_get_byte_order(d);
+        ExifEntry *e = exif_content_get_entry(d->ifd[EXIF_IFD_0], EXIF_TAG_ORIENTATION);
+        if (e && e->format == EXIF_FORMAT_SHORT && e->size >= 2) exif_set_short(e->data, o, 1);
+        const ExifTag tags[] = {EXIF_TAG_PIXEL_X_DIMENSION, EXIF_TAG_PIXEL_Y_DIMENSION};
+        for (int i = 0; i < 2; i++) {
+            e = exif_content_get_entry(d->ifd[EXIF_IFD_EXIF], tags[i]);
+            if (!e) continue;
+            if (e->format == EXIF_FORMAT_SHORT && e->size >= 2) exif_set_short(e->data, o, (ExifShort)(i ? h : w));
+            else if (e->format == EXIF_FORMAT_LONG && e->size >= 4) exif_set_long(e->data, o, (ExifLong)(i ? h : w));
+        }
+        /* the embedded thumbnail still shows the old picture */
+        free(d->data);
+        d->data = NULL;
+        d->size = 0;
+        while (d->ifd[EXIF_IFD_1]->count) exif_content_remove_entry(d->ifd[EXIF_IFD_1], d->ifd[EXIF_IFD_1]->entries[0]);
+        exif_data_unset_option(d, EXIF_DATA_OPTION_FOLLOW_SPECIFICATION);
+        exif_data_save_data(d, &out, len);
+    }
+    exif_data_unref(d);
+    return out;
+}
+
+static Uint32 crc(Uint32 c, const unsigned char *p, size_t n) {
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1)));
+    }
+    return c;
+}
+
+static void be32(unsigned char *p, Uint32 v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+
+/* JPEG has no transparency: put the picture on white, not on black */
+static SDL_Surface *flattened(SDL_Surface *s) {
+    SDL_Surface *n = SDL_CreateRGBSurfaceWithFormat(0, s->w, s->h, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (!n) return NULL;
+    SDL_BlendMode old;
+    SDL_GetSurfaceBlendMode(s, &old);
+    SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+    int bad = SDL_FillRect(n, NULL, 0xFFFFFFFFu) || SDL_BlitSurface(s, NULL, n, NULL);
+    SDL_SetSurfaceBlendMode(s, old);
+    if (bad) { SDL_FreeSurface(n); return NULL; }
+    return n;
+}
+
+static int encode(SDL_Surface *s, FILE *f, int jpg) {
+    SDL_Surface *flat = jpg ? flattened(s) : NULL;
+    if (jpg && !flat) return 0;
+    SDL_RWops *rw = SDL_RWFromFP(f, SDL_FALSE);
+    int ok = rw && !(jpg ? IMG_SaveJPG_RW(flat, rw, 0, quality) : IMG_SavePNG_RW(s, rw, 0));
+    if (rw && SDL_RWclose(rw)) ok = 0;
+    SDL_FreeSurface(flat);
+    return ok;
+}
+
+/* encodes aside, then copies to f with the EXIF block in its place */
+static int encode_with_meta(SDL_Surface *s, FILE *f, int jpg, const char *meta) {
+    unsigned len = 0;
+    unsigned char *x = exif_block(meta, s->w, s->h, &len);
+    /* a JPEG segment holds at most 65533 bytes */
+    if (!x || len < 6 || (jpg && len > 65533)) { free(x); return encode(s, f, jpg); }
+    FILE *t = tmpfile();
+    int ok = t && encode(s, t, jpg) && !fflush(t);
+    size_t head = jpg ? 2 : 33, n;   /* after the JPEG start marker, or after PNG IHDR */
+    unsigned char buf[65536];
+    if (ok) {
+        rewind(t);
+        ok = fread(buf, 1, head, t) == head && fwrite(buf, 1, head, f) == head;
+    }
+    if (ok && jpg) {
+        unsigned char m[4] = {0xFF, 0xE1, (len + 2) >> 8, (len + 2) & 255};
+        ok = fwrite(m, 1, 4, f) == 4 && fwrite(x, 1, len, f) == len;
+    } else if (ok) {
+        /* the PNG eXIf chunk holds the data without the "Exif\0\0" prefix */
+        unsigned char m[8] = {0, 0, 0, 0, 'e', 'X', 'I', 'f'}, c[4];
+        be32(m, len - 6);
+        be32(c, ~crc(crc(0xFFFFFFFFu, m + 4, 4), x + 6, len - 6));
+        ok = fwrite(m, 1, 8, f) == 8 && fwrite(x + 6, 1, len - 6, f) == len - 6 && fwrite(c, 1, 4, f) == 4;
+    }
+    while (ok && (n = fread(buf, 1, sizeof buf, t)) > 0) ok = fwrite(buf, 1, n, f) == n;
+    if (t) { if (ferror(t)) ok = 0; fclose(t); }
+    free(x);
+    return ok;
+}
+
+static int write_fd(SDL_Surface *s, int fd, int jpg, const char *meta) {
     FILE *f = fdopen(fd, "wb");
     if (!f) { close(fd); return 0; }
-    SDL_RWops *rw = SDL_RWFromFP(f, SDL_FALSE);
-    int ok = rw && !(jpg ? IMG_SaveJPG_RW(s, rw, 0, quality) : IMG_SavePNG_RW(s, rw, 0));
-    if (rw && SDL_RWclose(rw)) ok = 0;
+    int ok = encode_with_meta(s, f, jpg, meta);
     if (fflush(f) || ferror(f) || fsync(fd)) ok = 0;
     if (fclose(f)) ok = 0;
     return ok;
 }
 
+/* replaces an existing file only once the new one is complete */
+static int write_replace(SDL_Surface *s, const char *path, int jpg, const char *meta) {
+    char *real = realpath(path, NULL), tmp[8400];
+    struct stat st;
+    int r = 0;
+    if (real && !stat(real, &st) && S_ISREG(st.st_mode)) {
+        const char *slash = strrchr(real, '/');
+        int len = snprintf(tmp, sizeof tmp, "%.*s.basma-XXXXXX", (int)(slash - real + 1), real);
+        int fd = len > 0 && len < (int)sizeof tmp ? mkstemp(tmp) : -1;
+        if (fd >= 0) {
+            fchmod(fd, st.st_mode & 0777);
+            r = write_fd(s, fd, jpg, meta) && !rename(tmp, real);
+            if (!r) unlink(tmp);
+        }
+    }
+    free(real);
+    return r;
+}
+
 /* fallback: a hidden temp file, which a crash can leave behind */
-static int write_named(SDL_Surface *s, const char *path, int jpg) {
+static int write_named(SDL_Surface *s, const char *path, int jpg, const char *meta) {
     char tmp[8400];
     const char *slash = strrchr(path, '/');
     int len = snprintf(tmp, sizeof tmp, "%.*s.basma-XXXXXX", slash ? (int)(slash - path + 1) : 0, path);
@@ -30,7 +153,7 @@ static int write_named(SDL_Surface *s, const char *path, int jpg) {
     mode_t um = umask(0);
     umask(um);
     fchmod(fd, 0666 & ~um);
-    int r = write_fd(s, fd, jpg);
+    int r = write_fd(s, fd, jpg, meta);
     if (r && link(tmp, path)) {   /* some filesystems have no hard links */
         if (errno == EEXIST) r = -1;
         else if (renameat2(AT_FDCWD, tmp, AT_FDCWD, path, RENAME_NOREPLACE)) r = errno == EEXIST ? -1 : 0;
@@ -41,7 +164,7 @@ static int write_named(SDL_Surface *s, const char *path, int jpg) {
 
 /* writes a file that has no name until it is complete, so a crash leaves nothing;
    never replaces an existing file */
-int write_new(SDL_Surface *s, const char *path, int jpg) {
+int write_new(SDL_Surface *s, const char *path, int jpg, const char *meta) {
     struct stat st;
     if (!lstat(path, &st)) return -1;
     char dir[8400], proc[40];
@@ -49,17 +172,17 @@ int write_new(SDL_Surface *s, const char *path, int jpg) {
     int len = snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - path + 1) : 1, slash ? path : ".");
     if (len < 0 || len >= (int)sizeof dir) return 0;
     int fd = open(dir, O_TMPFILE | O_WRONLY, 0666);
-    if (fd < 0) return write_named(s, path, jpg);   /* not supported here */
+    if (fd < 0) return write_named(s, path, jpg, meta);   /* not supported here */
     int keep = dup(fd);   /* write_fd closes its descriptor */
     if (keep < 0) { close(fd); return 0; }
-    int r = write_fd(s, fd, jpg), err = 0;
+    int r = write_fd(s, fd, jpg, meta), err = 0;
     if (r) {
         snprintf(proc, sizeof proc, "/proc/self/fd/%d", keep);
         if (linkat(AT_FDCWD, proc, AT_FDCWD, path, AT_SYMLINK_FOLLOW)) err = errno;
     }
     close(keep);
     if (err == EEXIST) return -1;
-    return err ? write_named(s, path, jpg) : r;   /* no /proc or no hard links */
+    return err ? write_named(s, path, jpg, meta) : r;   /* no /proc or no hard links */
 }
 
 static SDL_Surface *rendered(void) {
@@ -70,35 +193,46 @@ static SDL_Surface *rendered(void) {
 
 void save_as(void) {
     if (!orig) return;
-    char out[4096];
-    if (!ask("zenity --file-selection --save --title='Save as (.png / .jpg)'", out, sizeof out)) return;
-    const char *d = strrchr(out, '.');
-    if (!d || (strcasecmp(d, ".png") && strcasecmp(d, ".jpg") && strcasecmp(d, ".jpeg"))) {
-        error("Not saved", "End the file name with .png or .jpg");
+    if (animated() && !confirm("Animated image", "Only the frame on screen will be saved, without animation.", "Save frame")) return;
+    char out[4100];
+    if (!ask("zenity --file-selection --save --confirm-overwrite --title='Save as (.png / .jpg)'", out, 4096)) return;
+    const char *slash = strrchr(out, '/'), *name = slash ? slash + 1 : out;
+    const char *d = strrchr(name, '.');
+    int added = !d || d == name;   /* no extension typed: save as PNG */
+    if (added) strcat(out, ".png");
+    if (!has_ext(out, ".png") && !has_ext(out, ".jpg") && !has_ext(out, ".jpeg")) {
+        error("Not saved", "Only .png and .jpg can be written");
         return;
     }
     struct stat a, b;
-    if (nfiles && !stat(out, &a) && !stat(files[cur], &b) && a.st_ino == b.st_ino && a.st_dev == b.st_dev) {
-        error("Not saved", "That is the original file. Choose another name.");
-        return;
+    int exists = !stat(out, &a);
+    int original = exists && nfiles && strcmp(files[cur], pasted) && !stat(files[cur], &b) &&
+                   a.st_ino == b.st_ino && a.st_dev == b.st_dev;
+    if (original) {
+        if (!confirm("Replace the original?", "The original picture will be overwritten. This cannot be undone.", "Replace")) return;
+    } else if (exists && added) {   /* the file dialog only asked about the name as typed */
+        if (!confirm("Replace file?", out, "Replace")) return;
     }
-    d = strrchr(out, '.');
-    if (strcasecmp(d, ".png")) {
+    int jpg = !has_ext(out, ".png");
+    if (jpg) {
         char cmd[200], q[16];
         snprintf(cmd, sizeof cmd, "zenity --scale --title='JPEG quality' --min-value=1 --max-value=100 --value=%d", quality);
         if (!ask(cmd, q, sizeof q)) return;
         quality = clampi(atoi(q), 1, 100);
     }
     SDL_Surface *s = rendered();
-    int jpg = strcasecmp(d, ".png") != 0;
-    int ok = s ? write_new(s, out, jpg) : 0;
+    const char *meta = nfiles ? files[cur] : NULL;
+    int ok = !s ? 0 : exists ? write_replace(s, out, jpg, meta) : write_new(s, out, jpg, meta);
     SDL_FreeSurface(s);
-    if (ok == 1) mark_saved(1);
-    else if (ok < 0) error("Not saved", "That file already exists. Basma never replaces files: choose a new name.");
+    if (ok == 1) {
+        mark_saved(1);
+        if (original) load(cur);   /* what is shown is now what is on disk */
+        rescan();
+    } else if (ok < 0) error("Not saved", "A file with that name appeared meanwhile. Try again.");
     else error("Save failed", "Could not write the file.");
 }
 
-static char pasted[4096];
+char pasted[4096];
 static void drop_pasted(void) { if (*pasted) unlink(pasted); }
 
 /* private, uniquely named file (0600); exported as $BASMA_CLIP for the shell */
@@ -118,7 +252,7 @@ void clip_copy(void) {
     if (fd < 0) { error("Copy failed", "Cannot create a temporary file"); return; }
     SDL_Surface *s = rendered();
     int ok = 0;
-    if (s) ok = write_fd(s, fd, 0);
+    if (s) ok = write_fd(s, fd, 0, NULL);
     else close(fd);
     SDL_FreeSurface(s);
     if (!ok || system(getenv("WAYLAND_DISPLAY") ? "wl-copy -t image/png < \"$BASMA_CLIP\""
@@ -127,10 +261,10 @@ void clip_copy(void) {
     unlink(path);
 }
 
+/* the pasted picture joins the list after the current one: the folder stays */
 void clip_paste(void) {
     static int registered;
     char path[4096];
-    if (!leave_ok()) return;
     int fd = temp_file(path, sizeof path);
     if (fd < 0) { error("Paste failed", "Cannot create a temporary file"); return; }
     close(fd);
@@ -140,7 +274,26 @@ void clip_paste(void) {
         error("Paste failed", "No image in clipboard, or clipboard tool missing");
         return;
     }
-    if (!open_checked(path, 1)) { unlink(path); return; }
+    if (!leave_ok()) { unlink(path); return; }
+    int at = nfiles ? cur + 1 : 0;
+    add_file(path);
+    char *added = files[nfiles - 1];
+    memmove(files + at + 1, files + at, (nfiles - 1 - at) * sizeof *files);
+    files[at] = added;
+    if (!load(at)) {
+        SDL_free(added);
+        memmove(files + at, files + at + 1, (--nfiles - at) * sizeof *files);
+        unlink(path);
+        error("Paste failed", "The clipboard does not hold a readable image");
+        return;
+    }
+    for (int i = 0; i < nfiles; i++)   /* an earlier paste leaves the list */
+        if (i != cur && !strcmp(files[i], pasted)) {
+            SDL_free(files[i]);
+            memmove(files + i, files + i + 1, (--nfiles - i) * sizeof *files);
+            if (i < cur) cur--;
+            break;
+        }
     drop_pasted();
     memcpy(pasted, path, sizeof pasted);
     if (!registered) { atexit(drop_pasted); registered = 1; }

@@ -1,15 +1,14 @@
 #include "app.h"
 
-void apply(SDL_Surface *src, SDL_Surface *dst, const Adjust *a) {
-    Uint8 lut[256];
-    float c = (100 + a->contrast) / 100.0f, g = 100.0f / (100 + a->gamma);
+typedef struct { SDL_Surface *src, *dst; const Adjust *a; const Uint8 *lut; int from, to; } Band;
+
+static int band(void *arg) {
+    const Band *bd = arg;
+    SDL_Surface *src = bd->src, *dst = bd->dst;
+    const Adjust *a = bd->a;
+    const Uint8 *lut = bd->lut;
     int sat = a->mono ? 0 : 100 + a->sat;
-    for (int i = 0; i < 256; i++) {
-        float v = (i - 128) * c + 128 + a->bright * 2.55f;
-        v = v < 0 ? 0 : v > 255 ? 255 : v;
-        lut[i] = (Uint8)(powf(v / 255.0f, g) * 255 + 0.5f);
-    }
-    for (int y = 0; y < src->h; y++) {
+    for (int y = bd->from; y < bd->to; y++) {
         const Uint32 *s = (const Uint32 *)((Uint8 *)src->pixels + y * src->pitch);
         Uint32 *d = (Uint32 *)((Uint8 *)dst->pixels + y * dst->pitch);
         for (int x = 0; x < src->w; x++) {
@@ -30,6 +29,30 @@ void apply(SDL_Surface *src, SDL_Surface *dst, const Adjust *a) {
             if (a->invert) { r = 255 - r; gr = 255 - gr; b = 255 - b; }
             d[x] = (p & 0xFF000000u) | (Uint32)r << 16 | (Uint32)gr << 8 | (Uint32)b;
         }
+    }
+    return 0;
+}
+
+/* large images are split between the processor cores */
+void apply(SDL_Surface *src, SDL_Surface *dst, const Adjust *a) {
+    Uint8 lut[256];
+    float c = (100 + a->contrast) / 100.0f, g = 100.0f / (100 + a->gamma);
+    for (int i = 0; i < 256; i++) {
+        float v = (i - 128) * c + 128 + a->bright * 2.55f;
+        v = v < 0 ? 0 : v > 255 ? 255 : v;
+        lut[i] = (Uint8)(powf(v / 255.0f, g) * 255 + 0.5f);
+    }
+    int n = (long)src->w * src->h < 500000 ? 1 : clampi(SDL_GetCPUCount(), 1, 16);
+    Band b[16];
+    SDL_Thread *th[16] = {0};
+    for (int i = 0; i < n; i++) {
+        b[i] = (Band){src, dst, a, lut, (int)((long)src->h * i / n), (int)((long)src->h * (i + 1) / n)};
+        if (i) th[i] = SDL_CreateThread(band, "apply", &b[i]);
+    }
+    band(&b[0]);
+    for (int i = 1; i < n; i++) {
+        if (th[i]) SDL_WaitThread(th[i], NULL);
+        else band(&b[i]);
     }
 }
 

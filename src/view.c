@@ -1,11 +1,15 @@
 #include "app.h"
 
+#define CTRL 0x10000
 static const struct { const char *label; int key; } btn[] = {
-    {"Open", SDL_SCANCODE_O}, {"<", SDL_SCANCODE_LEFT}, {">", SDL_SCANCODE_RIGHT},
+    {"Open", SDL_SCANCODE_O}, {"?", SDL_SCANCODE_F1}, {"<", SDL_SCANCODE_LEFT}, {">", SDL_SCANCODE_RIGHT},
     {"-", SDL_SCANCODE_MINUS}, {"+", SDL_SCANCODE_EQUALS}, {"Fit", SDL_SCANCODE_F},
     {"Full", SDL_SCANCODE_F11}, {"Auto", SDL_SCANCODE_A}, {"Rotate", SDL_SCANCODE_R},
     {"Undo", SDL_SCANCODE_Z}, {"Redo", SDL_SCANCODE_Y}, {"Save", SDL_SCANCODE_W}, {"Crop", SDL_SCANCODE_X}, {"Resize", SDL_SCANCODE_L},
-    {"Batch", SDL_SCANCODE_K}, {"Edit", SDL_SCANCODE_E}, {"Info", SDL_SCANCODE_D}, {"Thumbs", SDL_SCANCODE_N}};
+    {"Batch", SDL_SCANCODE_K}, {"Edit", SDL_SCANCODE_E}, {"Info", SDL_SCANCODE_D}, {"Thumbs", SDL_SCANCODE_N},
+    {"Flip H", SDL_SCANCODE_H}, {"Flip V", SDL_SCANCODE_V}, {"Gray", SDL_SCANCODE_M}, {"Sepia", SDL_SCANCODE_P},
+    {"Invert", SDL_SCANCODE_I}, {"Copy", CTRL | SDL_SCANCODE_C}, {"Paste", CTRL | SDL_SCANCODE_V},
+    {"Slideshow", SDL_SCANCODE_SPACE}};
 #define NBTN (int)(sizeof btn / sizeof *btn)
 static SDL_Texture *label[NBTN];
 static SDL_Rect box[NBTN];   /* x in the bar, y = text height, w */
@@ -117,8 +121,10 @@ void draw(void) {
     if (tex) {
         if (fit) { zoom = fminf(1.0f, fminf((float)W / orig->w, (float)view_h() / orig->h)); panx = pany = 0; }
         SDL_FRect r = img_rect();
-        SDL_RenderCopyF(ren, tex, NULL, &r);
-        snprintf(t, sizeof t, "basma [%d/%d] %s  %dx%d %.0f%%", cur + 1, nfiles, files[cur], orig->w, orig->h, zoom * 100);
+        SDL_RenderCopyF(ren, shown_texture(), NULL, &r);
+        snprintf(t, sizeof t, "%sbasma [%d/%d] %s  %dx%d %.0f%%%s", dirty() ? "* " : "", cur + 1, nfiles,
+                 strcmp(files[cur], pasted) ? files[cur] : "(pasted)", orig->w, orig->h, zoom * 100,
+                 slide ? "  [slideshow]" : "");
     }
     overlays();
     SDL_Rect bar = {0, H - BAR, W, BAR};

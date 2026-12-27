@@ -1,7 +1,7 @@
 #include "app.h"
 #define MAX_STEPS 64
 #define LIMIT ((size_t)512 << 20)   /* undo/redo snapshots only, not the whole program */
-typedef struct { SDL_Surface *img; Adjust adj; int rev; } State;
+typedef struct { SDL_Surface *img; Adjust adj; int rev, orient; } State;
 typedef struct { State s[MAX_STEPS]; int n; size_t bytes; } Stack;
 static Stack undo, redo;
 static int rev, saved, last;
@@ -28,7 +28,7 @@ static int push(Stack *k, int with_image) {
             drop_oldest(undo.bytes >= redo.bytes ? &undo : &redo);
     }
     if (k->n == MAX_STEPS) drop_oldest(k);
-    k->s[k->n++] = (State){img, adj, rev};
+    k->s[k->n++] = (State){img, adj, rev, orient};
     k->bytes += size_of(img);
     return 1;
 }
@@ -55,17 +55,18 @@ static int change(int with_image) {
 int history_push(void) { return change(1); }
 int history_push_adj(void) { return change(0); }
 
-void commit(SDL_Surface *n) {
+int commit(SDL_Surface *n) {
     Preview p;
     if (!n || !preview_make(n, &p)) {
         SDL_FreeSurface(n);
         error("Edit failed", "Not enough memory. The image was not changed.");
-        return;
+        return 0;
     }
-    if (!history_push()) { preview_free(&p); SDL_FreeSurface(n); return; }
+    if (!history_push()) { preview_free(&p); SDL_FreeSurface(n); return 0; }
     SDL_FreeSurface(orig);
     orig = n;
     preview_use(&p);
+    return 1;
 }
 
 void history_clear(void) { clear(&undo); clear(&redo); rev = saved = last = 0; }
@@ -92,6 +93,7 @@ void history_step(int fwd) {
                              : "Not enough memory: this undo cannot be redone.");
     }
     adj = st.adj;
+    orient = st.orient;
     rev = st.rev;
     if (st.img) {
         SDL_FreeSurface(orig);

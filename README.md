@@ -29,3 +29,5 @@ To try the local source without packaging:
 | Ctrl+C / Ctrl+V | Copy / paste |
 | w o q | Save as, open, quit |
 | Space [ ] | Slideshow, change its speed |
+| F1 | Help |
+| Esc | Close the open panel or mode, then quit |

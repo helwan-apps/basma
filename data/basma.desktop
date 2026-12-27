@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Basma
+Name[ar]=بسمة
+Comment=Image viewer and editor
+Comment[ar]=عارض ومحرر صور
+Exec=basma %F
+Icon=basma
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;
+StartupWMClass=basma

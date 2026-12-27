@@ -1,0 +1,138 @@
+#include "app.h"
+char **files;
+int nfiles, cur, fit = 1, compare, maxtex = 4096;
+SDL_Window *win;
+SDL_Renderer *ren;
+SDL_Surface *orig, *prev, *work;
+SDL_Texture *tex;
+Adjust adj;
+float zoom = 1, panx, pany;
+int thumbs = 1, sliders, info, cropping, ratio, slide_secs = 3, quality = 92;
+TTF_Font *font;
+static int running = 1, slide;
+static Uint32 last;
+
+int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void open_dialog(void) {
+    FILE *p = popen("zenity --file-selection --title=Open", "r");
+    if (!p) return;
+    char f[4096] = "";
+    if (!fgets(f, sizeof f, p)) f[0] = 0;
+    pclose(p);
+    f[strcspn(f, "\n")] = 0;
+    if (*f) { open_path(f); load(cur); }
+}
+
+static void color(int *v, int step, int lo, int hi, int repeat) {
+    if (!repeat) history_push();
+    *v = clampi(*v + step, lo, hi);
+    update_texture();
+}
+
+static void act(int key, SDL_Keymod mod, int repeat) {
+    int shift = mod & KMOD_SHIFT, step = shift ? -5 : 5;
+    if (mod & KMOD_CTRL) {
+        if (key == SDL_SCANCODE_C) clip_copy();
+        else if (key == SDL_SCANCODE_V) clip_paste();
+        else if (key == SDL_SCANCODE_Z) history_step(shift != 0);
+        else if (key == SDL_SCANCODE_Y) history_step(1);
+        else if (key == SDL_SCANCODE_S) save_as();
+        else if (key == SDL_SCANCODE_O) open_dialog();
+        return;
+    }
+    if (cropping && key == SDL_SCANCODE_RETURN) { crop_apply(); return; }
+    if (cropping && key == SDL_SCANCODE_ESCAPE) { cropping = 0; return; }
+    switch (key) {
+    case SDL_SCANCODE_X: cropping = !cropping && orig; break;
+    case SDL_SCANCODE_T: ratio = (ratio + 1) % 4; break;
+    case SDL_SCANCODE_L: resize_dialog(); break;
+    case SDL_SCANCODE_K: batch(); break;
+    case SDL_SCANCODE_E: sliders = !sliders; break;
+    case SDL_SCANCODE_D: info = !info; break;
+    case SDL_SCANCODE_N: thumbs = !thumbs; break;
+    case SDL_SCANCODE_LEFTBRACKET: slide_secs = clampi(slide_secs - 1, 1, 60); break;
+    case SDL_SCANCODE_RIGHTBRACKET: slide_secs = clampi(slide_secs + 1, 1, 60); break;
+    case SDL_SCANCODE_B: color(&adj.bright, step, -100, 100, repeat); break;
+    case SDL_SCANCODE_C: color(&adj.contrast, step, -90, 200, repeat); break;
+    case SDL_SCANCODE_S: color(&adj.sat, step, -100, 200, repeat); break;
+    case SDL_SCANCODE_G: color(&adj.gamma, step, -80, 200, repeat); break;
+    case SDL_SCANCODE_M: history_push(); adj.mono = !adj.mono; update_texture(); break;
+    case SDL_SCANCODE_I: history_push(); adj.invert = !adj.invert; update_texture(); break;
+    case SDL_SCANCODE_P: history_push(); adj.sepia = !adj.sepia; update_texture(); break;
+    case SDL_SCANCODE_0: history_push(); adj = (Adjust){0}; update_texture(); break;
+    case SDL_SCANCODE_A: history_push(); auto_enhance(); update_texture(); break;
+    case SDL_SCANCODE_R: history_push(); transform(shift != 0); break;
+    case SDL_SCANCODE_H: history_push(); transform(2); break;
+    case SDL_SCANCODE_V: history_push(); transform(3); break;
+    case SDL_SCANCODE_Z: history_step(0); break;
+    case SDL_SCANCODE_Y: history_step(1); break;
+    case SDL_SCANCODE_W: save_as(); break;
+    case SDL_SCANCODE_O: open_dialog(); break;
+    case SDL_SCANCODE_TAB: compare = 1; update_texture(); break;
+    case SDL_SCANCODE_RIGHT: load(cur + 1); break;
+    case SDL_SCANCODE_LEFT: load(cur - 1); break;
+    case SDL_SCANCODE_EQUALS: case SDL_SCANCODE_KP_PLUS: zoom_at(1.2f, 0, 0); break;
+    case SDL_SCANCODE_MINUS: case SDL_SCANCODE_KP_MINUS: zoom_at(1 / 1.2f, 0, 0); break;
+    case SDL_SCANCODE_F: fit = 1; break;
+    case SDL_SCANCODE_1: zoom = 1; fit = 0; panx = pany = 0; break;
+    case SDL_SCANCODE_SPACE: slide = !slide; last = SDL_GetTicks(); break;
+    case SDL_SCANCODE_F11:
+        SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        break;
+    case SDL_SCANCODE_Q: case SDL_SCANCODE_ESCAPE: running = 0; break;
+    }
+}
+
+int main(int argc, char **argv) {
+    /* app id must match basma.desktop so the taskbar shows the icon */
+    setenv("SDL_VIDEO_WAYLAND_WMCLASS", "basma", 0);
+    setenv("SDL_VIDEO_X11_WMCLASS", "basma", 0);
+    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
+    IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG | IMG_INIT_WEBP | IMG_INIT_TIF);
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    win = SDL_CreateWindow("basma", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1000, 700, SDL_WINDOW_RESIZABLE);
+    ren = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
+    if (!ren) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
+    SDL_Surface *icon = IMG_Load("/usr/share/icons/hicolor/scalable/apps/basma.svg");
+    if (!icon) icon = IMG_Load("data/basma.svg");
+    if (icon) { SDL_SetWindowIcon(win, icon); SDL_FreeSurface(icon); }
+    SDL_RendererInfo info;
+    if (!SDL_GetRendererInfo(ren, &info) && info.max_texture_width > 0)
+        maxtex = SDL_min(8192, SDL_min(info.max_texture_width, info.max_texture_height));
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+    ui_init();
+    settings(0);
+
+    if (argc == 2) open_path(argv[1]);
+    else if (argc > 2) for (int i = 1; i < argc; i++) add_file(argv[i]);
+    else open_path(".");
+    load(cur);
+
+    SDL_Event e;
+    while (running) {
+        draw();
+        if (!SDL_WaitEventTimeout(&e, slide ? 100 : 1000)) {
+            if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) { load(cur + 1); last = SDL_GetTicks(); }
+            continue;
+        }
+        if (e.type == SDL_QUIT) running = 0;
+        else if (mouse(&e)) continue;
+        else if (e.type == SDL_DROPFILE) { open_path(e.drop.file); SDL_free(e.drop.file); load(cur); }
+        else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+            int key = toolbar_hit(e.button.x, e.button.y);
+            if (key) act(key, KMOD_NONE, 0);
+        } else if (e.type == SDL_MOUSEWHEEL) {
+            int mx, my, W, H;
+            SDL_GetMouseState(&mx, &my);
+            SDL_GetRendererOutputSize(ren, &W, &H);
+            zoom_at(e.wheel.y > 0 ? 1.15f : 1 / 1.15f, mx - W / 2.0f, my - view_h() / 2.0f);
+        } else if (e.type == SDL_MOUSEMOTION && (e.motion.state & SDL_BUTTON_LMASK)) {
+            panx += e.motion.xrel; pany += e.motion.yrel; fit = 0;
+        } else if (e.type == SDL_KEYDOWN) act(e.key.keysym.scancode, e.key.keysym.mod, e.key.repeat);
+        else if (e.type == SDL_KEYUP && e.key.keysym.scancode == SDL_SCANCODE_TAB) { compare = 0; update_texture(); }
+    }
+    settings(1);
+    SDL_Quit();
+    return 0;
+}

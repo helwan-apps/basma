@@ -47,6 +47,13 @@ static int ask_size(int *w, int *h) {
     return 1;
 }
 
+/* limits apply to the final size, including the side derived from the ratio */
+static int size_ok(const SDL_Surface *s, int w, int h) {
+    if (!w && !h) return 1;
+    double fw = w ? w : (double)s->w * h / s->h, fh = h ? h : (double)s->h * w / s->w;
+    return fw <= 20000 && fh <= 20000 && fw * fh <= 100e6;
+}
+
 static SDL_Surface *resized(SDL_Surface *s, int w, int h) {
     if (!w && !h) return s;
     if (!w) w = SDL_max(1, (int)((double)s->w * h / s->h));
@@ -57,6 +64,7 @@ static SDL_Surface *resized(SDL_Surface *s, int w, int h) {
 void resize_dialog(void) {
     int w, h;
     if (!orig || !ask_size(&w, &h) || (!w && !h)) return;
+    if (!size_ok(orig, w, h)) { error("Resize", "Result is too large (max 20000 px per side, 100 MP)"); return; }
     history_push();
     orig = resized(orig, w, h);
     rebuild();
@@ -80,6 +88,7 @@ void batch(void) {
             int cw = SDL_min(s->w, (int)(s->h * k)), ch = SDL_min(s->h, (int)(s->w / k));
             s = cropped(s, (SDL_Rect){(s->w - cw) / 2, (s->h - ch) / 2, SDL_max(1, cw), SDL_max(1, ch)});
         }
+        if (!size_ok(s, w, h)) { SDL_FreeSurface(s); failed++; continue; }
         s = resized(s, w, h);
         apply(s, s, &adj);
         const char *name = strrchr(files[i], '/');
@@ -87,14 +96,13 @@ void batch(void) {
         const char *dot = strrchr(name, '.');
         int len = dot ? (int)(dot - name) : (int)strlen(name);
         int jpg = dot && (!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg"));
-        struct stat st;
-        int n = 0;
+        int n = 0, r;
         do {
             if (n++) snprintf(out, sizeof out, "%s/%.*s_%d.%s", dir, len, name, n, jpg ? "jpg" : "png");
             else snprintf(out, sizeof out, "%s/%.*s.%s", dir, len, name, jpg ? "jpg" : "png");
-        } while (!stat(out, &st));
-        if (jpg ? IMG_SaveJPG(s, out, quality) : IMG_SavePNG(s, out)) failed++;
-        else done++;
+        } while ((r = write_new(s, out, jpg)) < 0 && n < 10000);
+        if (r == 1) done++;
+        else failed++;
         SDL_FreeSurface(s);
     }
     snprintf(out, sizeof out, "Saved: %d\nFailed: %d", done, failed);

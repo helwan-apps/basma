@@ -1,17 +1,50 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "app.h"
 
 void error(const char *title, const char *msg) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, msg, win);
 }
 
-static int write_image(const char *path) {
+static int write_fd(SDL_Surface *s, int fd, int jpg) {
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); return 0; }
+    SDL_RWops *rw = SDL_RWFromFP(f, SDL_FALSE);
+    int ok = rw && !(jpg ? IMG_SaveJPG_RW(s, rw, 0, quality) : IMG_SavePNG_RW(s, rw, 0));
+    if (rw) SDL_RWclose(rw);
+    if (fclose(f)) ok = 0;
+    return ok;
+}
+
+int write_new(SDL_Surface *s, const char *path, int jpg) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) return errno == EEXIST ? -1 : 0;
+    int ok = write_fd(s, fd, jpg);
+    if (!ok) unlink(path);
+    return ok;
+}
+
+/* replace a file the user confirmed, only if it is still the same file */
+static int write_over(SDL_Surface *s, const char *path, int jpg, const struct stat *seen) {
+    char tmp[4200];
+    snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
+    int fd = mkstemp(tmp);
+    if (fd < 0) return 0;
+    fchmod(fd, seen->st_mode & 0777);
+    struct stat now;
+    int ok = write_fd(s, fd, jpg) && !lstat(path, &now) && now.st_ino == seen->st_ino &&
+             now.st_dev == seen->st_dev && now.st_size == seen->st_size &&
+             now.st_mtim.tv_sec == seen->st_mtim.tv_sec && now.st_mtim.tv_nsec == seen->st_mtim.tv_nsec &&
+             !rename(tmp, path);
+    if (!ok) unlink(tmp);
+    return ok;
+}
+
+static SDL_Surface *rendered(void) {
     SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, orig->w, orig->h, 32, SDL_PIXELFORMAT_ARGB8888);
-    if (!s) return 0;
-    apply(orig, s, &adj);
-    const char *d = strrchr(path, '.');
-    int rc = d && (!strcasecmp(d, ".jpg") || !strcasecmp(d, ".jpeg")) ? IMG_SaveJPG(s, path, quality) : IMG_SavePNG(s, path);
-    SDL_FreeSurface(s);
-    return !rc;
+    if (s) apply(orig, s, &adj);
+    return s;
 }
 
 void save_as(void) {
@@ -23,6 +56,8 @@ void save_as(void) {
     pclose(p);
     out[strcspn(out, "\n")] = 0;
     if (!*out) return;
+    struct stat seen;
+    int existed = !lstat(out, &seen);
     const char *d = strrchr(out, '.');
     if (!d || (strcasecmp(d, ".png") && strcasecmp(d, ".jpg") && strcasecmp(d, ".jpeg"))) {
         error("Not saved", "End the file name with .png or .jpg");
@@ -40,35 +75,61 @@ void save_as(void) {
         if (!ask(cmd, q, sizeof q)) return;
         quality = clampi(atoi(q), 1, 100);
     }
-    if (!write_image(out)) error("Save failed", IMG_GetError());
+    SDL_Surface *s = rendered();
+    int jpg = strcasecmp(d, ".png") != 0;
+    int ok = s ? (existed ? write_over(s, out, jpg, &seen) : write_new(s, out, jpg)) : 0;
+    SDL_FreeSurface(s);
+    if (ok == 1) mark_saved(1);
+    else error("Save failed", "Could not write the file, or it changed while saving. Try another name.");
 }
 
-static const char *clip_file(void) {
-    static char f[4096];
+static char pasted[4096];
+static void drop_pasted(void) { if (*pasted) unlink(pasted); }
+
+/* private, uniquely named file (0600); exported as $BASMA_CLIP for the shell */
+static int temp_file(char *path, int size) {
     const char *dir = getenv("XDG_RUNTIME_DIR");
-    snprintf(f, sizeof f, "%s/basma-clip.png", dir ? dir : "/tmp");
-    setenv("BASMA_CLIP", f, 1);
-    return f;
+    snprintf(path, size, "%s/basma-clip-XXXXXX", dir ? dir : "/tmp");
+    int fd = mkstemp(path);
+    if (fd >= 0) setenv("BASMA_CLIP", path, 1);
+    return fd;
 }
 
 void clip_copy(void) {
-    if (!orig || !write_image(clip_file())) return;
-    if (system(getenv("WAYLAND_DISPLAY") ? "wl-copy -t image/png < \"$BASMA_CLIP\""
-               : "xclip -selection clipboard -t image/png -i \"$BASMA_CLIP\""))
+    char path[4096];
+    if (!orig) return;
+    int fd = temp_file(path, sizeof path);
+    if (fd < 0) { error("Copy failed", "Cannot create a temporary file"); return; }
+    SDL_Surface *s = rendered();
+    int ok = 0;
+    if (s) ok = write_fd(s, fd, 0);
+    else close(fd);
+    SDL_FreeSurface(s);
+    if (!ok || system(getenv("WAYLAND_DISPLAY") ? "wl-copy -t image/png < \"$BASMA_CLIP\""
+                      : "xclip -selection clipboard -t image/png -i \"$BASMA_CLIP\""))
         error("Copy failed", "Install wl-clipboard (Wayland) or xclip (X11)");
+    unlink(path);
 }
 
 void clip_paste(void) {
-    const char *f = clip_file();
+    static int registered;
+    char path[4096];
+    if (!leave_ok()) return;
+    int fd = temp_file(path, sizeof path);
+    if (fd < 0) { error("Paste failed", "Cannot create a temporary file"); return; }
+    close(fd);
     if (system(getenv("WAYLAND_DISPLAY") ? "wl-paste -t image/png > \"$BASMA_CLIP\""
                : "xclip -selection clipboard -t image/png -o > \"$BASMA_CLIP\"")) {
+        unlink(path);
         error("Paste failed", "No image in clipboard, or clipboard tool missing");
         return;
     }
-    open_path(f);
-    /* show only the pasted image, not the rest of the runtime folder */
+    drop_pasted();
+    snprintf(pasted, sizeof pasted, "%s", path);
+    if (!registered) { atexit(drop_pasted); registered = 1; }
     for (int i = 0; i < nfiles; i++) SDL_free(files[i]);
     nfiles = 0;
-    add_file(f);
+    add_file(pasted);
     load(0);
+    mark_saved(0);
 }

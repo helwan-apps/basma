@@ -33,7 +33,12 @@ void transform(int op);
 void load(int i);
 void history_push(void);
 void history_push_adj(void);
-extern int menu_open;
+extern int menu_open, gen;
+int dirty(void);
+int leave_ok(void);
+void mark_saved(int saved);
+void menu_scroll_by(int d);
+int write_new(SDL_Surface *s, const char *path, int jpg);   /* 1 ok, 0 error, -1 exists */
 void history_step(int redo);
 void history_clear(void);
 void save_as(void);

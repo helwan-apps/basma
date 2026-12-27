@@ -12,6 +12,8 @@ static SDL_Rect box[NBTN];   /* x in the bar, y = text height, w */
 static SDL_Texture *more_label;
 static int more_w = 50, more_h, menu_w = 50;
 int menu_open;
+static int scroll;
+void menu_scroll_by(int d) { scroll += d; }
 
 void ui_init(void) {
     char path[4096] = "";
@@ -44,10 +46,14 @@ static SDL_Rect place(int i, int W, int H) {
     int n = visible(W);
     if (i == NBTN) return (SDL_Rect){n ? box[n - 1].x + box[n - 1].w + 3 : 4, H - BAR + 4, more_w, BAR - 8};
     if (i < n) return (SDL_Rect){box[i].x, H - BAR + 4, box[i].w, BAR - 8};
-    /* menu: columns growing upwards and leftwards from the right edge */
-    int rows = SDL_max(1, (H - BAR) / (BAR - 6)), k = i - n, count = NBTN - n;
-    int col = k / rows, row = k % rows, in_col = SDL_min(rows, count - col * rows);
-    return (SDL_Rect){W - (col + 1) * (menu_w + 3), H - BAR - (in_col - row) * (BAR - 6), menu_w, BAR - 8};
+    /* menu: grid that stays inside the window; the wheel scrolls the overflow */
+    int cw = SDL_max(1, SDL_min(menu_w + 3, W)), ch = BAR - 6;
+    int rows = SDL_max(1, (H - BAR) / ch), cols = SDL_max(1, W / cw), count = NBTN - n;
+    scroll = clampi(scroll, 0, SDL_max(0, count - rows * cols));
+    int k = i - n - scroll, shown = SDL_min(rows * cols, count);
+    if (k < 0 || k >= shown) return (SDL_Rect){0, 0, 0, 0};
+    int col = k / rows, in_col = SDL_min(rows, shown - col * rows);
+    return (SDL_Rect){W - (col + 1) * cw, SDL_max(0, H - BAR - (in_col - k % rows) * ch), cw - 3, ch - 2};
 }
 
 int toolbar_hit(int x, int y) {
@@ -59,7 +65,7 @@ int toolbar_hit(int x, int y) {
         if ((i == NBTN && n == NBTN) || (i >= n && i < NBTN && !menu_open)) continue;
         SDL_Rect r = place(i, W, H);
         if (!SDL_PointInRect(&p, &r)) continue;
-        if (i == NBTN) { menu_open = !menu_open; return 0; }
+        if (i == NBTN) { menu_open = !menu_open; scroll = 0; return 0; }
         menu_open = 0;
         return btn[i].key;
     }
@@ -68,6 +74,7 @@ int toolbar_hit(int x, int y) {
 }
 
 static void button(SDL_Rect b, SDL_Texture *t, int th) {
+    if (!b.w) return;
     SDL_SetRenderDrawColor(ren, 66, 66, 78, 255);
     SDL_RenderFillRect(ren, &b);
     SDL_Rect l = {b.x + 5, b.y + (b.h - th) / 2, 0, th};

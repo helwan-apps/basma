@@ -60,11 +60,14 @@ void transform(int op) {
     rebuild();
 }
 
+int gen;
+
 void load(int i) {
     SDL_FreeSurface(orig); orig = NULL;
     adj = (Adjust){0};
     fit = 1; panx = pany = 0;
     history_clear();
+    gen++;
     cropping = 0;
     if (nfiles) {
         cur = (i % nfiles + nfiles) % nfiles;

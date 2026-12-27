@@ -21,7 +21,7 @@ static void open_dialog(void) {
     if (!fgets(f, sizeof f, p)) f[0] = 0;
     pclose(p);
     f[strcspn(f, "\n")] = 0;
-    if (*f) { open_path(f); load(cur); }
+    if (*f && leave_ok()) { open_path(f); load(cur); }
 }
 
 static void color(int *v, int step, int lo, int hi, int repeat) {
@@ -71,8 +71,8 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_W: save_as(); break;
     case SDL_SCANCODE_O: open_dialog(); break;
     case SDL_SCANCODE_TAB: compare = 1; update_texture(); break;
-    case SDL_SCANCODE_RIGHT: load(cur + 1); break;
-    case SDL_SCANCODE_LEFT: load(cur - 1); break;
+    case SDL_SCANCODE_RIGHT: if (leave_ok()) load(cur + 1); break;
+    case SDL_SCANCODE_LEFT: if (leave_ok()) load(cur - 1); break;
     case SDL_SCANCODE_EQUALS: case SDL_SCANCODE_KP_PLUS: zoom_at(1.2f, 0, 0); break;
     case SDL_SCANCODE_MINUS: case SDL_SCANCODE_KP_MINUS: zoom_at(1 / 1.2f, 0, 0); break;
     case SDL_SCANCODE_F: fit = 1; break;
@@ -81,7 +81,7 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     case SDL_SCANCODE_F11:
         SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
         break;
-    case SDL_SCANCODE_Q: case SDL_SCANCODE_ESCAPE: running = 0; break;
+    case SDL_SCANCODE_Q: case SDL_SCANCODE_ESCAPE: running = !leave_ok(); break;
     }
 }
 
@@ -114,16 +114,17 @@ int main(int argc, char **argv) {
     while (running) {
         draw();
         if (!SDL_WaitEventTimeout(&e, slide ? 100 : 1000)) {
-            if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) { load(cur + 1); last = SDL_GetTicks(); }
+            if (slide && SDL_GetTicks() - last > (Uint32)slide_secs * 1000) { if (dirty()) slide = 0; else load(cur + 1); last = SDL_GetTicks(); }
             continue;
         }
-        if (e.type == SDL_QUIT) running = 0;
+        if (e.type == SDL_QUIT) running = !leave_ok();
         else if (mouse(&e)) continue;
-        else if (e.type == SDL_DROPFILE) { open_path(e.drop.file); SDL_free(e.drop.file); load(cur); }
+        else if (e.type == SDL_DROPFILE) { if (leave_ok()) { open_path(e.drop.file); load(cur); } SDL_free(e.drop.file); }
         else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
             int key = toolbar_hit(e.button.x, e.button.y);
             if (key) act(key, KMOD_NONE, 0);
         } else if (e.type == SDL_MOUSEWHEEL) {
+            if (menu_open) { menu_scroll_by(-e.wheel.y); continue; }
             int mx, my, W, H;
             SDL_GetMouseState(&mx, &my);
             SDL_GetRendererOutputSize(ren, &W, &H);

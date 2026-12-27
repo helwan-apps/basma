@@ -50,19 +50,34 @@ static int thumb(const char *path) {
 
 static int first_thumb(int W) { return clampi(cur - W / STRIP / 2, 0, SDL_max(0, nfiles - W / STRIP)); }
 
-static void exif_line(ExifContent *c, void *y) {
-    for (unsigned i = 0; i < c->count; i++) {
+static char lines[12][220];
+static int nlines, info_gen = -1;
+
+static void exif_line(ExifContent *c, void *unused) {
+    (void)unused;
+    for (unsigned i = 0; i < c->count && nlines < 12; i++) {
         ExifEntry *e = c->entries[i];
         ExifTag t = e->tag;
         if (t != EXIF_TAG_MAKE && t != EXIF_TAG_MODEL && t != EXIF_TAG_DATE_TIME_ORIGINAL &&
             t != EXIF_TAG_EXPOSURE_TIME && t != EXIF_TAG_FNUMBER && t != EXIF_TAG_ISO_SPEED_RATINGS &&
             t != EXIF_TAG_FOCAL_LENGTH) continue;
-        char v[128], line[220];
+        char v[128];
         exif_entry_get_value(e, v, sizeof v);
-        snprintf(line, sizeof line, "%s: %s", exif_tag_get_name_in_ifd(t, exif_content_get_ifd(c)), v);
-        text(line, 14, *(int *)y);
-        *(int *)y += 20;
+        snprintf(lines[nlines++], sizeof lines[0], "%s: %s", exif_tag_get_name_in_ifd(t, exif_content_get_ifd(c)), v);
     }
+}
+
+/* reads the disk once per loaded image */
+static void read_info(void) {
+    struct stat st = {0};
+    stat(files[cur], &st);
+    const char *dot = strrchr(files[cur], '.');
+    snprintf(lines[0], sizeof lines[0], "File: %.1f KB   Format: %s", st.st_size / 1024.0, dot ? dot + 1 : "?");
+    nlines = 1;
+    ExifData *d = exif_data_new_from_file(files[cur]);
+    if (d) { exif_data_foreach_content(d, exif_line, NULL); exif_data_unref(d); }
+    if (nlines == 1) strcpy(lines[nlines++], "No EXIF data");
+    info_gen = gen;
 }
 
 static int *values[] = {&adj.bright, &adj.contrast, &adj.sat, &adj.gamma};
@@ -84,18 +99,11 @@ void overlays(void) {
         text(s, 8, 4);
     } else sel = (SDL_Rect){0};
     if (info && orig && nfiles) {
-        struct stat st = {0};
-        stat(files[cur], &st);
-        const char *dot = strrchr(files[cur], '.');
-        fill(6, 30, 340, 230, 0, 0, 0, 190);
+        if (info_gen != gen) read_info();
+        fill(6, 30, 340, 36 + nlines * 20, 0, 0, 0, 190);
         snprintf(s, sizeof s, "Size: %dx%d", orig->w, orig->h);
         text(s, 14, 38);
-        snprintf(s, sizeof s, "File: %.1f KB   Format: %s", st.st_size / 1024.0, dot ? dot + 1 : "?");
-        text(s, 14, 58);
-        int y = 84;
-        ExifData *d = exif_data_new_from_file(files[cur]);
-        if (d) { exif_data_foreach_content(d, exif_line, &y); exif_data_unref(d); }
-        if (y == 84) text("No EXIF data", 14, y);
+        for (int i = 0; i < nlines; i++) text(lines[i], 14, 58 + i * 20);
     }
     if (sliders) {
         fill(W - PW, 0, PW, 190, 0, 0, 0, 190);
@@ -165,7 +173,7 @@ int mouse(const SDL_Event *e) {
     if (y >= H - BAR) return 0;   /* toolbar */
     if (thumbs && y >= view_h()) {
         int i = first_thumb(W) + x / STRIP;
-        if (i < nfiles) load(i);
+        if (i < nfiles && i != cur && leave_ok()) load(i);
         return 1;
     }
     if (sliders && x >= W - PW && y < 190) {

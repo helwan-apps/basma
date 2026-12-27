@@ -36,6 +36,23 @@ static void color(int *v, int step, int lo, int hi, int repeat) {
     update_texture();
 }
 
+/* moves the shown file to the desktop trash, so it can be restored */
+static void trash(void) {
+    if (!orig || !nfiles) return;
+    if (batch_running()) { error("Delete", "Wait for the batch to finish, or cancel it with Esc"); return; }
+    if (!strcmp(files[cur], pasted)) { error("Delete", "A pasted picture is not a file yet"); return; }
+    if (!confirm("Move to trash?", files[cur], "Move to trash")) return;
+    char *argv[] = {"gio", "trash", "--", files[cur], NULL};
+    if (!run(argv)) { error("Delete failed", "Could not move the file to the trash (needs gio from glib2)"); return; }
+    preload_stop();
+    int at = cur;
+    SDL_free(files[at]);
+    memmove(files + at, files + at + 1, (--nfiles - at) * sizeof *files);
+    for (int k = 0; k < nfiles; k++)
+        if (load(at + k)) return;
+    close_image();
+}
+
 static int quit_ok(void) {
     if (batch_running() && !confirm("Batch still running", "Quit and stop the batch?", "Quit")) return 0;
     return leave_ok();
@@ -94,6 +111,7 @@ static void act(int key, SDL_Keymod mod, int repeat) {
     if (key == SDL_SCANCODE_ESCAPE) { escape(); return; }
     if (cropping && key == SDL_SCANCODE_RETURN) { crop_apply(); return; }
     switch (key) {
+    case SDL_SCANCODE_DELETE: trash(); slide = 0; break;
     case SDL_SCANCODE_X: cropping = !cropping && orig; break;
     case SDL_SCANCODE_T: ratio = (ratio + 1) % 4; break;
     case SDL_SCANCODE_L: resize_dialog(); break;
@@ -232,6 +250,7 @@ int main(int argc, char **argv) {
     batch_cancel();
     batch_stop();
     thumbs_stop();
+    preload_stop();
     SDL_Quit();
     return 0;
 }

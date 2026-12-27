@@ -3,7 +3,7 @@
 char *folder;   /* the folder the list came from, NULL for a hand-picked list */
 
 int is_image(const char *n) {
-    const char *ext[] = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".ppm", ".tga"};
+    const char *ext[] = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".ppm", ".tga", ".svg", ".avif", ".heic", ".heif"};
     const char *d = strrchr(n, '.');
     if (d)
         for (size_t i = 0; i < sizeof ext / sizeof *ext; i++)

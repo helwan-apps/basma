@@ -28,6 +28,7 @@ To try the local source without packaging:
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+C / Ctrl+V | Copy / paste |
 | w o q | Save as, open, quit |
+| Delete | Move to trash |
 | Space [ ] | Slideshow, change its speed |
 | F1 | Help |
 | Esc | Close the open panel or mode, then quit |

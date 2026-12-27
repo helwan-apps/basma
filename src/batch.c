@@ -41,11 +41,8 @@ static int is_animation(const char *path) {
 /* 1 saved, 0 this image failed, -1 writing failed */
 static int one(const char *path) {
     char out[8300];
-    SDL_Surface *l = IMG_Load(path);
-    SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
-    SDL_FreeSurface(l);
+    SDL_Surface *s = load_image(path);
     if (!s) return 0;
-    s = oriented(s, path);
     /* the same mirroring and rotation as on screen */
     int turns = job.orient & 3;
     if (job.orient >> 2) {

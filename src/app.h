@@ -47,6 +47,17 @@ void anim_load(const char *path);
 int anim_tick(void);   /* ms until the next frame, -1 if not animating */
 int animated(void);
 int has_ext(const char *path, const char *ext);
+ExifData *load_exif(const char *path);
+int orientation(const char *path);
+SDL_Surface *orient_by(SDL_Surface *s, int o);
+SDL_Surface *load_image(const char *path);
+int run(char *const argv[]);
+void preload_start(const char *path);
+SDL_Surface *preload_take(const char *path);
+void preload_stop(void);
+void close_image(void);
+void checker(SDL_FRect a, int w, int h);
+extern int skipped_files;
 int history_push(void);   /* 0: do not apply the change */
 int commit(SDL_Surface *n);   /* takes a finished result, NULL = failed */
 SDL_Surface *take(SDL_Surface *old, SDL_Surface *next);

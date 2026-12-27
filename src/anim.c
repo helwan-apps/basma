@@ -16,13 +16,21 @@ void anim_load(const char *path) {
     an = IMG_LoadAnimation(path);
     if (an && an->count < 2) { IMG_FreeAnimation(an); an = NULL; }
     if (!an) return;
+    int o = orientation(path);
+    for (int i = 0; o > 1 && i < an->count; i++) {
+        /* rotating works on 32-bit pixels only */
+        SDL_Surface *f = SDL_ConvertSurfaceFormat(an->frames[i], SDL_PIXELFORMAT_ARGB8888, 0);
+        if (!f) { IMG_FreeAnimation(an); an = NULL; return; }   /* show it still */
+        SDL_FreeSurface(an->frames[i]);
+        an->frames[i] = orient_by(f, o);
+    }
     frame = 0;
     due = SDL_GetTicks() + delay(0);
 }
 
 /* an edit freezes the frame on screen: that frame is what gets edited */
 int anim_tick(void) {
-    if (!an || !orig || dirty() || cropping || compare || orient || orig->w != an->w || orig->h != an->h) return -1;
+    if (!an || !orig || dirty() || cropping || compare || orient || orig->w != an->frames[0]->w || orig->h != an->frames[0]->h) return -1;
     Uint32 now = SDL_GetTicks();
     if (!SDL_TICKS_PASSED(now, due)) return (int)(due - now);
     frame = (frame + 1) % an->count;

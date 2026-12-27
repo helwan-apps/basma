@@ -22,11 +22,41 @@ int has_ext(const char *path, const char *ext) {
     return d && !strcasecmp(d, ext);
 }
 
+/* WebP keeps it in an "EXIF" RIFF chunk, with or without the "Exif\0\0" prefix */
+static ExifData *webp_exif(FILE *f) {
+    unsigned char h[8];
+    ExifData *d = NULL;
+    if (fseek(f, 12, SEEK_SET)) return NULL;
+    while (!d && fread(h, 1, 8, f) == 8) {
+        Uint32 n = h[4] | (Uint32)h[5] << 8 | (Uint32)h[6] << 16 | (Uint32)h[7] << 24;
+        if (n > 0x7FFFFFF0u) break;
+        if (!memcmp(h, "EXIF", 4)) {
+            unsigned char *b = n >= 8 && n <= 1u << 20 ? malloc(n + 6) : NULL;
+            if (b && fread(b + 6, 1, n, f) == n) {
+                int has = !memcmp(b + 6, "Exif\0\0", 6);
+                memcpy(b, "Exif\0\0", 6);
+                d = exif_data_new();
+                if (d) exif_data_load_data(d, has ? b + 6 : b, has ? n : n + 6);
+            }
+            free(b);
+            break;
+        }
+        if (fseek(f, (long)(n + (n & 1)), SEEK_CUR)) break;
+    }
+    return d;
+}
+
 /* libexif reads JPEG only: PNG keeps the same data in an eXIf chunk */
-static ExifData *load_exif(const char *path) {
+ExifData *load_exif(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    unsigned char h[8];
+    unsigned char h[12];
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WEBP", 4)) {
+        ExifData *w = webp_exif(f);
+        fclose(f);
+        return w;
+    }
+    rewind(f);
     if (fread(h, 1, 8, f) != 8 || memcmp(h, "\x89PNG\r\n\x1a\n", 8)) {
         fclose(f);
         return exif_data_new_from_file(path);

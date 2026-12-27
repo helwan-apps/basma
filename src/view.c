@@ -9,7 +9,7 @@ static const struct { const char *label; int key; } btn[] = {
     {"Batch", SDL_SCANCODE_K}, {"Edit", SDL_SCANCODE_E}, {"Info", SDL_SCANCODE_D}, {"Thumbs", SDL_SCANCODE_N},
     {"Flip H", SDL_SCANCODE_H}, {"Flip V", SDL_SCANCODE_V}, {"Gray", SDL_SCANCODE_M}, {"Sepia", SDL_SCANCODE_P},
     {"Invert", SDL_SCANCODE_I}, {"Copy", CTRL | SDL_SCANCODE_C}, {"Paste", CTRL | SDL_SCANCODE_V},
-    {"Slideshow", SDL_SCANCODE_SPACE}};
+    {"Slideshow", SDL_SCANCODE_SPACE}, {"Trash", SDL_SCANCODE_DELETE}};
 #define NBTN (int)(sizeof btn / sizeof *btn)
 static SDL_Texture *label[NBTN];
 static SDL_Rect box[NBTN];   /* x in the bar, y = text height, w */
@@ -121,10 +121,13 @@ void draw(void) {
     if (tex) {
         if (fit) { zoom = fminf(1.0f, fminf((float)W / orig->w, (float)view_h() / orig->h)); panx = pany = 0; }
         SDL_FRect r = img_rect();
+        checker(r, W, view_h());
         SDL_RenderCopyF(ren, shown_texture(), NULL, &r);
-        snprintf(t, sizeof t, "%sbasma [%d/%d] %s  %dx%d %.0f%%%s", dirty() ? "* " : "", cur + 1, nfiles,
+        char note[48] = "";
+        if (skipped_files) snprintf(note, sizeof note, "  [skipped %d unreadable]", skipped_files);
+        snprintf(t, sizeof t, "%sbasma [%d/%d] %s  %dx%d %.0f%%%s%s", dirty() ? "* " : "", cur + 1, nfiles,
                  strcmp(files[cur], pasted) ? files[cur] : "(pasted)", orig->w, orig->h, zoom * 100,
-                 slide ? "  [slideshow]" : "");
+                 slide ? "  [slideshow]" : "", note);
     }
     overlays();
     SDL_Rect bar = {0, H - BAR, W, BAR};

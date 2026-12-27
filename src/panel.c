@@ -24,6 +24,17 @@ static void fill(int x, int y, int w, int h, int r, int g, int b, int a) {
     SDL_RenderFillRect(ren, &q);
 }
 
+/* light squares behind the picture, so transparent parts can be seen */
+void checker(SDL_FRect a, int w, int h) {
+    int x0 = SDL_max(0, (int)ceilf(a.x)), y0 = SDL_max(0, (int)ceilf(a.y));
+    int x1 = SDL_min(w, (int)(a.x + a.w)), y1 = SDL_min(h, (int)(a.y + a.h));
+    for (int y = y0; y < y1; y = (y / 12 + 1) * 12)
+        for (int x = x0; x < x1; x = (x / 12 + 1) * 12) {
+            int g = (x / 12 + y / 12) & 1 ? 150 : 200;
+            fill(x, y, SDL_min(x1, (x / 12 + 1) * 12) - x, SDL_min(y1, (y / 12 + 1) * 12) - y, g, g, g, 255);
+        }
+}
+
 /* one background decode at a time; the worker touches surfaces only, never the renderer */
 static struct { SDL_Thread *thread; SDL_atomic_t done; char *path; SDL_Surface *s; struct timespec mtime; off_t size; } job;
 
@@ -34,14 +45,15 @@ static int decode(void *unused) {
     ExifData *d = exif_data_new_from_file(job.path);
     if (d && d->data && d->size) l = IMG_Load_RW(SDL_RWFromMem(d->data, d->size), 1);
     if (d) exif_data_unref(d);
-    if (!l) l = IMG_Load(job.path);
+    int upright = !l;   /* load_image turns the picture itself */
+    if (!l) l = load_image(job.path);
     SDL_Surface *s = l ? SDL_ConvertSurfaceFormat(l, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
     SDL_FreeSurface(l);
     if (s) {
         float k = fminf((STRIP - 8.0f) / s->w, (STRIP - 8.0f) / s->h);
         SDL_Surface *small = scaled(s, SDL_max(1, (int)(s->w * k)), SDL_max(1, (int)(s->h * k)));
         SDL_FreeSurface(s);   /* never hand the full image on as a thumbnail */
-        s = small ? oriented(small, job.path) : NULL;
+        s = small && !upright ? oriented(small, job.path) : small;
     }
     job.s = s;
     SDL_AtomicSet(&job.done, 1);
@@ -149,7 +161,7 @@ static void read_info(void) {
     const char *dot = strrchr(slash ? slash : files[cur], '.');
     snprintf(lines[0], sizeof lines[0], "File: %.1f KB   Format: %s", st.st_size / 1024.0, dot ? dot + 1 : "?");
     nlines = 1;
-    ExifData *d = exif_data_new_from_file(files[cur]);
+    ExifData *d = load_exif(files[cur]);
     if (d) { exif_data_foreach_content(d, exif_line, NULL); exif_data_unref(d); }
     if (nlines == 1) strcpy(lines[nlines++], "No EXIF data");
     info_gen = gen;
@@ -201,7 +213,10 @@ void overlays(void) {
             int c = thumb(files[i]);
             if (i == cur) fill(x, top, STRIP, STRIP, 43, 95, 217, 255);
             SDL_Rect r = {x + (STRIP - cache[c].w) / 2, top + (STRIP - cache[c].h) / 2, cache[c].w, cache[c].h};
-            if (cache[c].t) SDL_RenderCopy(ren, cache[c].t, NULL, &r);
+            if (cache[c].t) {
+                checker((SDL_FRect){r.x, r.y, r.w, r.h}, W, H);
+                SDL_RenderCopy(ren, cache[c].t, NULL, &r);
+            }
             else fill(x + 8, top + 8, STRIP - 16, STRIP - 16, 90, 90, 100, 255);
         }
     }
@@ -231,7 +246,7 @@ static void help_panel(int W) {
         "E: sliders      D: info      N: thumbnails",
         "Tab (hold): compare with original",
         "Ctrl+Z / Ctrl+Y: undo / redo",
-        "Ctrl+C / Ctrl+V: copy / paste",
+        "Ctrl+C / Ctrl+V: copy / paste      Del: trash",
         "Space: slideshow      [ ]: its speed",
         "Esc: close panel or mode, then quit      Q: quit",
         "F1: this help (any key or click closes it)"};

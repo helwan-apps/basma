@@ -25,6 +25,10 @@ extern SDL_Texture *tex;
 extern Adjust adj;
 extern float zoom, panx, pany;
 int clampi(int v, int lo, int hi);
+void smooth_drop(void);   /* the shown pixels changed */
+int smooth_wait(void);    /* ms until the smooth copy is due, -1 if none */
+SDL_Texture *smooth_texture(const SDL_Surface *src, int w, int h);
+const SDL_Surface *shown_surface(void);   /* NULL while the rough picture is shown */
 void add_file(const char *p);
 void open_path(const char *p);
 void apply(SDL_Surface *src, SDL_Surface *dst, const Adjust *a);

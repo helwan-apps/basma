@@ -213,6 +213,8 @@ int main(int argc, char **argv) {
         draw();
         int wait = slide || batch_running() ? 100 : 1000, frame = anim_tick();
         if (frame >= 0 && frame < wait) wait = SDL_max(1, frame);
+        int soft = smooth_wait();
+        if (soft >= 0 && soft < wait) wait = soft;
         int got = SDL_WaitEventTimeout(&e, wait);
         batch_poll();
         /* checked even while events keep coming, or mouse movement stalls the show */

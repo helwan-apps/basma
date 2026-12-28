@@ -3,7 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include "app.h"
+#include "meta.h"
 
 void error(const char *title, const char *msg) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, msg, win);
@@ -112,16 +112,6 @@ static unsigned char *exif_block(const char *meta, int w, int h, unsigned *len) 
     return out;
 }
 
-static Uint32 crc(Uint32 c, const unsigned char *p, size_t n) {
-    while (n--) {
-        c ^= *p++;
-        for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1)));
-    }
-    return c;
-}
-
-static void be32(unsigned char *p, Uint32 v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
-
 /* JPEG has no transparency: put the picture on white, not on black */
 static SDL_Surface *flattened(SDL_Surface *s) {
     SDL_Surface *n = SDL_CreateRGBSurfaceWithFormat(0, s->w, s->h, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -145,33 +135,25 @@ static int encode(SDL_Surface *s, FILE *f, int jpg) {
     return ok;
 }
 
-/* encodes aside, then copies to f with the EXIF block in its place */
+/* encodes aside, then copies to f with EXIF, colour profile and resolution in place */
 static int encode_with_meta(SDL_Surface *s, FILE *f, int jpg, const char *meta) {
     unsigned len = 0;
-    unsigned char *x = exif_block(meta, s->w, s->h, &len);
-    /* a JPEG segment holds at most 65533 bytes */
-    if (!x || len < 6 || (jpg && len > 65533)) { free(x); return encode(s, f, jpg); }
+    unsigned char *x = exif_block(meta, s->w, s->h, &len), *buf = NULL;
+    Meta m;
+    meta_read(meta, &m);
+    if (len < 6) { free(x); x = NULL; }
+    if (!x && !m.icc && m.xdpi <= 0) return encode(s, f, jpg);
     FILE *t = tmpfile();
-    int ok = t && encode(s, t, jpg) && !fflush(t);
-    size_t head = jpg ? 2 : 33, n;   /* after the JPEG start marker, or after PNG IHDR */
-    unsigned char buf[65536];
+    long n = 0;
+    int ok = t && encode(s, t, jpg) && !fflush(t) && !fseek(t, 0, SEEK_END) && (n = ftell(t)) > 0;
     if (ok) {
         rewind(t);
-        ok = fread(buf, 1, head, t) == head && fwrite(buf, 1, head, f) == head;
+        ok = (buf = malloc(n)) && fread(buf, 1, n, t) == (size_t)n && meta_write(f, buf, n, jpg, x, len, &m);
     }
-    if (ok && jpg) {
-        unsigned char m[4] = {0xFF, 0xE1, (len + 2) >> 8, (len + 2) & 255};
-        ok = fwrite(m, 1, 4, f) == 4 && fwrite(x, 1, len, f) == len;
-    } else if (ok) {
-        /* the PNG eXIf chunk holds the data without the "Exif\0\0" prefix */
-        unsigned char m[8] = {0, 0, 0, 0, 'e', 'X', 'I', 'f'}, c[4];
-        be32(m, len - 6);
-        be32(c, ~crc(crc(0xFFFFFFFFu, m + 4, 4), x + 6, len - 6));
-        ok = fwrite(m, 1, 8, f) == 8 && fwrite(x + 6, 1, len - 6, f) == len - 6 && fwrite(c, 1, 4, f) == 4;
-    }
-    while (ok && (n = fread(buf, 1, sizeof buf, t)) > 0) ok = fwrite(buf, 1, n, f) == n;
-    if (t) { if (ferror(t)) ok = 0; fclose(t); }
+    if (t) fclose(t);
+    free(buf);
     free(x);
+    meta_free(&m);
     return ok;
 }
 
@@ -252,11 +234,39 @@ static SDL_Surface *rendered(void) {
     return s;
 }
 
+/* "name-edited.ext" beside the picture, numbered so it never names an existing file;
+   exported as $BASMA_SAVE so no file name is ever parsed by the shell */
+static void suggest_name(void) {
+    char out[4096], name[256] = "pasted", dir[4096] = ".";
+    const char *ext = "png", *home = getenv("HOME");
+    int real = nfiles && strcmp(files[cur], pasted);
+    if (real) {
+        const char *slash = strrchr(files[cur], '/'), *base = slash ? slash + 1 : files[cur];
+        const char *dot = strrchr(base, '.');
+        snprintf(name, sizeof name - 24, "%.*s", dot && dot != base ? (int)(dot - base) : (int)strlen(base), base);
+        strcat(name, "-edited");
+        if (slash) snprintf(dir, sizeof dir, "%.*s", slash == files[cur] ? 1 : (int)(slash - files[cur]), files[cur]);
+        if (has_ext(base, ".jpg") || has_ext(base, ".jpeg")) ext = "jpg";
+    } else if (folder) snprintf(dir, sizeof dir, "%s", folder);
+    else if (home) snprintf(dir, sizeof dir, "%s", home);
+    char *full = realpath(dir, NULL);
+    struct stat st;
+    for (int n = 1; n < 1000; n++) {
+        char num[8] = "";
+        if (n > 1) snprintf(num, sizeof num, "-%d", n);
+        int len = snprintf(out, sizeof out, "%s/%s%s.%s", full ? full : dir, name, num, ext);
+        if (len < 0 || len >= (int)sizeof out || stat(out, &st)) break;
+    }
+    free(full);
+    setenv("BASMA_SAVE", out, 1);
+}
+
 void save_as(void) {
     if (!orig) return;
     if (animated() && !confirm("Animated image", "Only the frame on screen will be saved, without animation.", "Save frame")) return;
     char out[4100];
-    if (!ask("zenity --file-selection --save --confirm-overwrite --title='Save as (.png / .jpg)'", out, 4096)) return;
+    suggest_name();
+    if (!ask("zenity --file-selection --save --confirm-overwrite --title='Save as (.png / .jpg)' --filename=\"$BASMA_SAVE\"", out, 4096)) return;
     const char *slash = strrchr(out, '/'), *name = slash ? slash + 1 : out;
     const char *d = strrchr(name, '.');
     int added = !d || d == name;   /* no extension typed: save as PNG */

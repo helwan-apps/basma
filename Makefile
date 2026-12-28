@@ -1,6 +1,6 @@
 CFLAGS ?= -O3 -Wall -Wextra
 PREFIX ?= /usr/local
-PKGS = sdl2 SDL2_image SDL2_ttf libexif libheif librsvg-2.0
+PKGS = sdl2 SDL2_image SDL2_ttf libexif libheif librsvg-2.0 zlib
 
 basma: $(wildcard src/*.c) src/app.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -D_DEFAULT_SOURCE $(filter %.c,$^) -o $@ $(LDFLAGS) $$(pkg-config --cflags --libs $(PKGS)) -lm

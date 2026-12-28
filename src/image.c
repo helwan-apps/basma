@@ -19,6 +19,7 @@ void preview_changed(void) {
     qtex = NULL; qprev = qwork = NULL;
     use_quick = 0;
     stale = 1;
+    smooth_drop();
 }
 
 static int make_quick(void) {
@@ -36,11 +37,18 @@ static int make_quick(void) {
 
 SDL_Texture *shown_texture(void) { return use_quick ? qtex : tex; }
 
+const SDL_Surface *shown_surface(void) {
+    if (use_quick) return NULL;
+    if (compare || !memcmp(&adj, &(Adjust){0}, sizeof adj)) return prev;
+    return work;
+}
+
 void flush_texture(void) {
     if (!stale) return;
     if (!tex) { stale = 0; return; }
     use_quick = quick && !compare && make_quick();
     stale = 0;
+    smooth_drop();
     if (compare) SDL_UpdateTexture(tex, NULL, prev->pixels, prev->pitch);
     else if (use_quick) { apply(qprev, qwork, &adj); SDL_UpdateTexture(qtex, NULL, qwork->pixels, qwork->pitch); }
     else if (!memcmp(&adj, &(Adjust){0}, sizeof adj)) {
@@ -72,6 +80,9 @@ int preview_make(SDL_Surface *src, Preview *p) {
     if (w == src->w && h == src->h && src->format->format == SDL_PIXELFORMAT_ARGB8888) {
         p->prev = src;   /* same pixels: share them instead of copying */
         src->refcount++;
+    } else if (src->format->format == SDL_PIXELFORMAT_ARGB8888) {
+        p->prev = scaled(src, w, h);   /* larger than a texture: shrink smoothly */
+        if (p->prev) SDL_SetSurfaceBlendMode(p->prev, SDL_BLENDMODE_NONE);
     } else {
         p->prev = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
         if (p->prev && SDL_BlitScaled(src, NULL, p->prev, NULL)) { SDL_FreeSurface(p->prev); p->prev = NULL; }

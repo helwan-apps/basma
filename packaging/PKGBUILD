@@ -1,11 +1,11 @@
 pkgname=basma
 pkgver=1.0.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Image viewer with adjustments, crop and batch processing (بسمة)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/helwan-apps/basma"
 license=('GPL-3.0-or-later')
-depends=('sdl2' 'sdl2_image' 'sdl2_ttf' 'libexif' 'libheif' 'librsvg' 'fontconfig' 'ttf-font' 'zenity' 'glib2' 'hicolor-icon-theme')
+depends=('sdl2' 'sdl2_image' 'sdl2_ttf' 'libexif' 'zlib' 'libheif' 'librsvg' 'fontconfig' 'ttf-font' 'zenity' 'glib2' 'hicolor-icon-theme')
 makedepends=('git' 'pkgconf')
 optdepends=('wl-clipboard: copy/paste on Wayland'
             'xclip: copy/paste on X11'
